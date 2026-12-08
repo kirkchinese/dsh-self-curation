@@ -1,0 +1,281 @@
+/**
+ * Self-curated context compaction for DeepSeek Harness.
+ *
+ * Extends the shipped `dsh-compaction-basic` backend. When step pressure
+ * crosses the curation threshold, the conversation's own model is shown its
+ * whole current context in a private side dialogue and edits a curation plan:
+ * ranges to summarize or omit, chosen by relevance to the current focus.
+ * Everything unmarked stays verbatim, with its original roles. Each marked
+ * range is then replaced through the basic backend's own region transaction,
+ * so locking, the log-only compaction events, the shrink check, and the
+ * replacement message are unchanged; the shadowed originals stay in the
+ * session log, and `context_recall` reads them back.
+ *
+ * Context-overflow recovery, model-switch pressure, and manual `/compact`
+ * remain the basic backend's, which is also the fallback when a curation
+ * session fails.
+ * @module @kirkchinese/dsh-self-curation
+ */
+
+import { appendFile, mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import z from '@deepseek-ai/schemastery'
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import { runCurationDialogue } from './src/dialogue.js'
+import { registerRecallTool } from './src/recall.js'
+import { buildSnapshot, renderIndex } from './src/snapshot.js'
+import { fmtTokens } from './src/text.js'
+
+const natural = () => z.number().step(1).min(0)
+
+/** Curation settings, nested under `curation` beside the basic backend's own settings. */
+const CurationConfig = z.object({
+  enabled: z.boolean().default(true).description('Run self-curation at the curation threshold; false behaves exactly like compaction-basic.'),
+  thresholdTokens: natural().default(0).description('Absolute curation threshold in tokens; 0 derives it from the window.'),
+  thresholdRatio: z.number().min(0).max(1).default(0).description('Threshold as a fraction of the context window when thresholdTokens is 0; 0 uses the basic backend formula min(0.8W, W - maxTokens - 65536).'),
+  safetyMarginTokens: natural().default(32768).description('Threshold is capped at (window - reserved output - this margin).'),
+  targetRatio: z.number().min(0.05).max(0.95).default(0.6).description('A commit must bring the context to at most targetRatio × threshold.'),
+  protectTailTokens: natural().default(16000).description('Most recent tokens that are always kept verbatim.'),
+  segmentTokens: natural().default(24000).description('Long turns are split into index segments of about this size.'),
+  maxSteps: z.number().step(1).min(1).default(16).description('Model calls allowed per curation session.'),
+  maxOutputTokens: z.number().step(1).min(1024).default(32000).description('Output cap of each curation call.'),
+  retryGrowthTokens: natural().default(32000).description('After a failed session, wait for this much growth before trying again.'),
+  provider: z.string().default('').description('Curation route provider; empty uses the conversation route.'),
+  model: z.string().default('').description('Curation route model; empty uses the conversation route.'),
+  logDir: z.string().default('').description('Directory for one JSON record per curation session; empty disables logging.'),
+})
+
+/** Error text without throwing on odd values. */
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Compaction backend whose pressure path lets the model curate its own context.
+ */
+export class SelfCurationEngine extends BasicCompactionEngine {
+  static inject = ['llm', 'tokenMeter', 'sessions']
+
+  static Config = z.object({
+    ...BasicCompactionEngine.Config.dict,
+    curation: CurationConfig,
+  })
+
+  /**
+   * @param {any} ctx - plugin context.
+   * @param {any} [config] - basic backend settings plus `curation`.
+   */
+  constructor(ctx, config = {}) {
+    const { curation, ...basic } = config ?? {}
+    super(ctx, basic)
+    this.curation = CurationConfig(curation ?? {})
+    /** Pre-written summaries handed to the inherited region transaction, per agent. */
+    this.pendingSummaries = new WeakMap()
+    /** Sessions with a curation in flight. */
+    this.busySessions = new WeakSet()
+    /** Pressure at the last failed session, per Session. */
+    this.failedAt = new WeakMap()
+    this.debug('engine constructed')
+    ctx.inject(['tools'], (toolsCtx) => {
+      try {
+        registerRecallTool(toolsCtx)
+        this.debug('recall tool registered')
+      } catch (error) {
+        this.debug(`recall tool registration failed: ${error instanceof Error ? error.stack : String(error)}`)
+        throw error
+      }
+    })
+  }
+
+  /**
+   * Pressure runs self-curation; every other trigger, and any curation
+   * failure, is the basic backend's.
+   * @param {any} agent - agent whose latest routed request is measured.
+   * @param {'pressure'|'context-overflow'} trigger - why compaction is considered.
+   * @param {AbortSignal} signal - turn cancellation.
+   * @returns {Promise<any>} the last compaction result, or null.
+   */
+  async compactIfNeeded(agent, trigger, signal) {
+    if (trigger !== 'pressure' || !this.curation.enabled) return super.compactIfNeeded(agent, trigger, signal)
+    const session = agent.session
+    const header = session.requestHeader()
+    if (header === undefined || header.config.provider === '' || header.config.model === '') return null
+    if (this.busySessions.has(session)) return null
+
+    const policy = await this.curationPolicy(header, signal)
+    const measurement = this.ctx.tokenMeter.measure(session, header)
+    if (measurement.totalTokens < policy.threshold) return null
+    const failedAt = this.failedAt.get(session)
+    if (failedAt !== undefined && measurement.totalTokens < failedAt + this.curation.retryGrowthTokens) {
+      return super.compactIfNeeded(agent, trigger, signal)
+    }
+
+    this.busySessions.add(session)
+    try {
+      const result = await this.curate(agent, header, measurement, policy, signal)
+      this.failedAt.delete(session)
+      return result
+    } catch (error) {
+      if (signal.aborted) throw error
+      this.failedAt.set(session, measurement.totalTokens)
+      this.ctx.logger.warn(`self-curation failed: ${errorText(error)}; basic compaction remains the fallback`)
+      return super.compactIfNeeded(agent, trigger, signal)
+    } finally {
+      this.busySessions.delete(session)
+    }
+  }
+
+  /**
+   * Hand a pre-written curated summary to the inherited region transaction;
+   * fall back to the basic summarizer otherwise.
+   * @param {any} input - replayed region.
+   * @param {any} agent - owning agent.
+   * @param {AbortSignal} [signal] - cancellation.
+   * @returns {Promise<any>} summary result.
+   */
+  async summarize(input, agent, signal) {
+    const pending = this.pendingSummaries.get(agent)
+    if (pending !== undefined) {
+      this.pendingSummaries.delete(agent)
+      return pending
+    }
+    return super.summarize(input, agent, signal)
+  }
+
+  /**
+   * Resolve the curation threshold and commit target for the routed model.
+   * @param {any} header - latest durable request header.
+   * @param {AbortSignal} signal - cancellation.
+   * @returns {Promise<{ window: number, reserve: number, threshold: number, target: number }>} policy.
+   */
+  async curationPolicy(header, signal) {
+    const { provider, model } = header.config
+    const info = await this.ctx.llm.resolveModelInfo(provider, model, signal)
+    const window = info.context?.contextWindow
+    if (window === undefined) throw new Error(`self-curation: no context window for ${provider}/${model}`)
+    const reserve = header.config.maxTokens ?? info.defaultMaxTokens ?? 0
+    const cfg = this.curation
+    let threshold = cfg.thresholdTokens > 0
+      ? cfg.thresholdTokens
+      : cfg.thresholdRatio > 0
+        ? Math.floor(window * cfg.thresholdRatio)
+        : Math.floor(Math.min(window * 0.8, window - reserve - 65_536))
+    threshold = Math.min(threshold, window - reserve - cfg.safetyMarginTokens)
+    if (threshold <= 0) throw new Error(`self-curation: no usable threshold for ${provider}/${model}`)
+    return { window, reserve, threshold, target: Math.floor(threshold * cfg.targetRatio) }
+  }
+
+  /**
+   * Run one curation session and apply its committed plan.
+   * @param {any} agent - the agent.
+   * @param {any} header - latest durable request header.
+   * @param {any} measurement - pressure measurement at session start.
+   * @param {{ threshold: number, target: number }} policy - resolved policy.
+   * @param {AbortSignal} signal - cancellation.
+   * @returns {Promise<any>} the last applied compaction result.
+   */
+  async curate(agent, header, measurement, policy, signal) {
+    const session = agent.session
+    const startedAt = Date.now()
+    const route = this.curation.provider !== '' && this.curation.model !== ''
+      ? { provider: this.curation.provider, model: this.curation.model }
+      : { provider: header.config.provider, model: header.config.model }
+    const snapshot = buildSnapshot(session, measurement, this.curation)
+    if (snapshot.segments.length === 0) throw new Error('nothing curatable outside the protected head and tail')
+    this.ctx.logger.info(
+      `self-curation: session ${session.id} at ~${fmtTokens(measurement.totalTokens)} tokens `
+      + `(threshold ${fmtTokens(policy.threshold)}, target ${fmtTokens(policy.target)}), ${snapshot.segments.length} segments`,
+    )
+
+    const record = {
+      version: 1,
+      startedAt: new Date(startedAt).toISOString(),
+      sessionId: session.id,
+      route,
+      policy,
+      before: measurement.totalTokens,
+      index: renderIndex(snapshot),
+      protected: { headTokens: snapshot.headTokens, tailTokens: snapshot.tailTokens },
+    }
+    let dialogue
+    try {
+      dialogue = await runCurationDialogue({
+        ctx: this.ctx, session, header, snapshot, policy, config: this.curation, route, signal,
+      })
+    } catch (error) {
+      await this.writeLog({ ...record, outcome: 'dialogue-failed', error: errorText(error), durationMs: Date.now() - startedAt })
+      throw error
+    }
+
+    const applied = []
+    const failed = []
+    let last = null
+    // Apply from the tail backwards; each mark is one independent transaction.
+    for (const mark of [...dialogue.plan.marks].reverse()) {
+      signal.throwIfAborted()
+      this.pendingSummaries.set(agent, {
+        summary: [{ type: 'text', text: mark.replacement }],
+        provider: route.provider,
+        model: route.model,
+      })
+      try {
+        last = await this.compactRegion(mark.startSeq, mark.endSeq, agent, signal)
+        applied.push(mark)
+      } catch (error) {
+        failed.push({ mark, error: errorText(error) })
+        this.ctx.logger.warn(`self-curation: could not apply seq ${mark.startSeq}-${mark.endSeq}: ${errorText(error)}`)
+      } finally {
+        this.pendingSummaries.delete(agent)
+      }
+    }
+    const after = this.ctx.tokenMeter.measure(session, header).totalTokens
+    await this.writeLog({
+      ...record,
+      outcome: applied.length > 0 ? 'applied' : 'nothing-applied',
+      after,
+      steps: dialogue.steps,
+      usage: dialogue.usage,
+      marks: dialogue.plan.marks.map(({ startSeq, endSeq, action, text, rangeTokens, replacementTokens }) => ({
+        startSeq, endSeq, action, text, rangeTokens, replacementTokens,
+      })),
+      failed: failed.map(({ mark, error }) => ({ startSeq: mark.startSeq, endSeq: mark.endSeq, error })),
+      transcript: dialogue.transcript,
+      durationMs: Date.now() - startedAt,
+    })
+    this.ctx.logger.info(
+      `self-curation: applied ${applied.length}/${dialogue.plan.marks.length} marks in ${dialogue.steps} steps, `
+      + `~${fmtTokens(measurement.totalTokens)} -> ~${fmtTokens(after)} tokens`,
+    )
+    if (last === null) throw new Error('no curated range could be applied')
+    if (after >= policy.threshold) this.failedAt.set(session, after)
+    return last
+  }
+
+  /**
+   * Append one diagnostic line to `<logDir>/debug.log` when logging is configured.
+   * @param {string} line - the message.
+   */
+  debug(line) {
+    if (this.curation?.logDir === undefined || this.curation.logDir === '') return
+    mkdir(this.curation.logDir, { recursive: true })
+      .then(() => appendFile(join(this.curation.logDir, 'debug.log'), `${new Date().toISOString()} ${line}\n`))
+      .catch(() => {})
+  }
+
+  /**
+   * Write one curation record when logging is configured; never throws.
+   * @param {object} record - the record.
+   */
+  async writeLog(record) {
+    if (this.curation.logDir === '') return
+    try {
+      await mkdir(this.curation.logDir, { recursive: true })
+      const stamp = record.startedAt.replace(/[:.]/g, '-')
+      await writeFile(join(this.curation.logDir, `${stamp}-${record.sessionId}.json`), `${JSON.stringify(record, null, 2)}\n`)
+    } catch (error) {
+      this.ctx.logger.warn(`self-curation: log write failed: ${errorText(error)}`)
+    }
+  }
+}
+
+export default SelfCurationEngine

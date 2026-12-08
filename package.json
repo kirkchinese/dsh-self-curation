@@ -1,0 +1,40 @@
+{
+  "name": "@kirkchinese/dsh-self-curation",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-curated context compaction for DeepSeek Harness: at the pressure threshold the model curates its own context by relevance (keep verbatim by reference, summarize, or omit); originals stay in the session log and can be recalled.",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "context-management",
+    "compaction"
+  ],
+  "license": "MIT",
+  "author": "kirkchinese",
+  "type": "module",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.2-rc.3 <0.2.3-0"
+  },
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src/*.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.1.0 <5",
+    "@deepseek-ai/schemastery": ">=3.19.0 <4",
+    "@deepseek-ai/dsh-compaction": ">=0.2.2-rc.3 <0.2.3-0",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.2.2-rc.3 <0.2.3-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.2.3-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.2.3-0"
+  }
+}
