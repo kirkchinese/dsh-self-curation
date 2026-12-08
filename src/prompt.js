@@ -76,7 +76,7 @@ export function buildInstruction(snapshot, policy) {
     '2. 概括或省略的原文不会删除，之后可以用 context_recall 工具按 seq 取回；概括里可以写“细节见 seq a–b”。',
     `3. 系统提示和最近的部分 ${protectedRange} 受保护，不能改动。`,
     `4. 提交时，整理后的总量必须 ≤ ${fmtTokens(policy.target)} tokens。`,
-    '5. 概括用对话本身的语言；需要原话的地方（用户原话、报错、路径、命令、数字）直接引用。',
+    '5. 概括用对话本身的语言；需要原话的地方直接引用：用户原话、报错、路径、命令、数字，以及标识符的完整写法（函数名、事件名、文件名，不要省略前缀）。',
     '',
     '工具 context_curate：',
     '- op=view：查看分段细目（每个节点的 seq、类型、tokens、开头内容），参数 segments 或 from_seq/to_seq。',
