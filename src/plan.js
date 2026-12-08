@@ -6,7 +6,7 @@
  */
 
 import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
-import { rangeBySeq } from './snapshot.js'
+import { originalSpan, rangeBySeq } from './snapshot.js'
 import { fmtTokens, oneLine } from './text.js'
 
 /**
@@ -172,6 +172,7 @@ export class CurationPlan {
     const { nodes } = this.snapshot
     const startSeq = Number(nodes[startIdx].seq)
     const endSeq = Number(nodes[endIdx].seq)
+    const span = originalSpan(nodes.slice(startIdx, endIdx + 1))
     const overlapping = this.marks.filter(mark => mark.startIdx <= endIdx && mark.endIdx >= startIdx)
 
     if (kind === 'keep') {
@@ -186,8 +187,8 @@ export class CurationPlan {
     if (kind === 'summarize' && text.length === 0) throw new Error('summarize 需要 text（替代原文的概括）')
     const rangeTokens = this.rangeTokens(startIdx, endIdx)
     const replacement = kind === 'summarize'
-      ? summaryReplacement(startSeq, endSeq, rangeTokens, text)
-      : dropReplacement(startSeq, endSeq, rangeTokens, text)
+      ? summaryReplacement(span.low, span.high, rangeTokens, text)
+      : dropReplacement(span.low, span.high, rangeTokens, text)
     const replacementTokens = this.estimate(replacement)
     if (replacementTokens >= rangeTokens) {
       throw new Error(
@@ -197,11 +198,11 @@ export class CurationPlan {
     }
     const remaining = this.marks.filter(mark => !overlapping.includes(mark))
     if (remaining.length >= MAX_MARKS) throw new Error(`标记太多（上限 ${MAX_MARKS}），请合并相邻范围`)
-    this.marks = [...remaining, { startIdx, endIdx, startSeq, endSeq, action: kind, text, replacement, rangeTokens, replacementTokens }]
+    this.marks = [...remaining, { startIdx, endIdx, startSeq, endSeq, spanLow: span.low, spanHigh: span.high, action: kind, text, replacement, rangeTokens, replacementTokens }]
       .sort((a, b) => a.startIdx - b.startIdx)
     const verb = kind === 'summarize' ? '概括' : '省略'
     const replaced = overlapping.length > 0 ? `（替换了 ${overlapping.length} 个重叠的旧标记）` : ''
-    return `${verb} seq ${startSeq}–${endSeq}：${fmtTokens(rangeTokens)} → 约 ${fmtTokens(replacementTokens)}${replaced}`
+    return `${verb} seq ${span.low}–${span.high}：${fmtTokens(rangeTokens)} → 约 ${fmtTokens(replacementTokens)}${replaced}`
   }
 
   /** @returns {string} projected total versus target. */
@@ -232,7 +233,7 @@ export class CurationPlan {
       if (mark !== undefined) {
         const verb = mark.action === 'summarize' ? '概括' : '省略'
         const body = mark.action === 'summarize' ? mark.text : (mark.text || '与当前焦点无关')
-        lines.push(`[${verb}] seq ${mark.startSeq}–${mark.endSeq} ${fmtTokens(mark.rangeTokens)} → ${fmtTokens(mark.replacementTokens)}：「${oneLine(body, 160)}」`)
+        lines.push(`[${verb}] seq ${mark.spanLow}–${mark.spanHigh} ${fmtTokens(mark.rangeTokens)} → ${fmtTokens(mark.replacementTokens)}：「${oneLine(body, 160)}」`)
         index = mark.endIdx + 1
         continue
       }

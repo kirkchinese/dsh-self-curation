@@ -88,8 +88,8 @@ export function registerRecallTool(ctx) {
     execute(args, exec) {
       const session = exec.agent?.session
       if (session === undefined) throw new Error('context_recall requires an owning agent session')
-      const fromSeq = Math.max(0, args.from_seq)
-      const toSeq = Math.max(fromSeq, args.to_seq ?? args.from_seq)
+      const fromSeq = Math.max(0, Math.min(args.from_seq, args.to_seq ?? args.from_seq))
+      const toSeq = Math.max(args.from_seq, args.to_seq ?? args.from_seq)
       const full = renderHistory(session, fromSeq, toSeq)
       const offset = Math.max(0, args.offset ?? 0)
       const text = full.slice(offset, offset + PAGE_CHARS)

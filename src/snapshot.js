@@ -102,9 +102,11 @@ export function buildSnapshot(session, measurement, config) {
   }
   if (current !== null) segments.push(current)
   for (const segment of segments) {
+    const members = nodes.slice(segment.startIdx, segment.endIdx + 1)
     segment.startSeq = nodes[segment.startIdx].seq
     segment.endSeq = nodes[segment.endIdx].seq
-    segment.label = describeNodes(nodes.slice(segment.startIdx, segment.endIdx + 1))
+    segment.span = originalSpan(members)
+    segment.label = describeNodes(members)
   }
 
   const indexOfSeq = new Map(nodes.map(node => [Number(node.seq), node.index]))
@@ -159,6 +161,35 @@ function describeNodes(nodes) {
   return parts.length > 0 ? parts.join(' · ') : `${nodes.length} 个节点`
 }
 
+/** A "seq a–b" citation inside an earlier replacement. */
+const SEQ_SPAN = /seq (\d+)[–-](\d+)/g
+
+/**
+ * The original-log span a run of nodes stands for. Replacement nodes carry a
+ * late seq of their own but cite the span they replaced; using the cited span
+ * keeps "seq a–b" in new replacements readable and recallable in log order.
+ * @param {any[]} nodes - consecutive snapshot nodes.
+ * @returns {{ low: number, high: number }} inclusive original seq span.
+ */
+export function originalSpan(nodes) {
+  let low = Number.POSITIVE_INFINITY
+  let high = Number.NEGATIVE_INFINITY
+  for (const node of nodes) {
+    if (node.kind === 'checkpoint') {
+      let cited = false
+      for (const match of blocksText(node.message.content).matchAll(SEQ_SPAN)) {
+        cited = true
+        low = Math.min(low, Number(match[1]), Number(match[2]))
+        high = Math.max(high, Number(match[1]), Number(match[2]))
+      }
+      if (cited) continue
+    }
+    low = Math.min(low, Number(node.seq))
+    high = Math.max(high, Number(node.seq))
+  }
+  return { low, high }
+}
+
 /**
  * Resolve a seq range to node indices. Exact seqs are used as given; an end
  * that is not a current node snaps inward to the first node at or after
@@ -199,7 +230,7 @@ export function rangeBySeq(snapshot, fromSeq, toSeq) {
  */
 export function renderIndex(snapshot) {
   return snapshot.segments
-    .map(segment => `${segment.id.padEnd(4)} seq ${segment.startSeq}–${segment.endSeq}  ${fmtTokens(segment.tokens).padStart(6)}  ${segment.label}`)
+    .map(segment => `${segment.id.padEnd(4)} seq ${segment.span.low}–${segment.span.high}  ${fmtTokens(segment.tokens).padStart(6)}  ${segment.label}`)
     .join('\n')
 }
 

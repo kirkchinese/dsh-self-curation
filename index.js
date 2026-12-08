@@ -235,8 +235,8 @@ export class SelfCurationEngine extends BasicCompactionEngine {
       after,
       steps: dialogue.steps,
       usage: dialogue.usage,
-      marks: dialogue.plan.marks.map(({ startSeq, endSeq, action, text, rangeTokens, replacementTokens }) => ({
-        startSeq, endSeq, action, text, rangeTokens, replacementTokens,
+      marks: dialogue.plan.marks.map(({ startSeq, endSeq, spanLow, spanHigh, action, text, rangeTokens, replacementTokens }) => ({
+        startSeq, endSeq, spanLow, spanHigh, action, text, rangeTokens, replacementTokens,
       })),
       failed: failed.map(({ mark, error }) => ({ startSeq: mark.startSeq, endSeq: mark.endSeq, error })),
       transcript: dialogue.transcript,
