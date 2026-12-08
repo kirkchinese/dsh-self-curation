@@ -15,6 +15,9 @@ import { fmtTokens, oneLine } from './text.js'
  */
 const FRAME_ESTIMATE = 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-summary>\n</compacted-summary>'
 
+/** Prefix every curated replacement starts with; also marks a curated session. */
+export const CURATED_MARK = '【自整理·'
+
 /** Upper bound on marks in one plan. */
 const MAX_MARKS = 400
 
@@ -84,9 +87,9 @@ export class CurationPlan {
     return total
   }
 
-  /** @returns {number} the projected request pressure after applying every mark. */
+  /** @returns {number} the projected request pressure after applying every mark, including this step's incoming messages. */
   projectedTotal() {
-    let total = this.snapshot.totalTokens
+    let total = this.snapshot.totalTokens + (this.policy.incomingTokens ?? 0)
     for (const mark of this.marks) total += mark.replacementTokens - mark.rangeTokens
     return total
   }

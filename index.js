@@ -1,19 +1,25 @@
 /**
  * Self-curated context compaction for DeepSeek Harness.
  *
- * Extends the shipped `dsh-compaction-basic` backend. When step pressure
+ * A host-level plugin: it changes no agent preset. A prepended `agent/pre-step`
+ * listener runs before any preset's own compaction check; when a session
  * crosses the curation threshold, the conversation's own model is shown its
- * whole current context in a private side dialogue and edits a curation plan:
- * ranges to summarize or omit, chosen by relevance to the current focus.
- * Everything unmarked stays verbatim, with its original roles. Each marked
- * range is then replaced through the basic backend's own region transaction,
- * so locking, the log-only compaction events, the shrink check, and the
- * replacement message are unchanged; the shadowed originals stay in the
- * session log, and `context_recall` reads them back.
+ * whole current context in a private side dialogue (the only place the
+ * curation instruction and the `context_curate` tool ever appear) and edits a
+ * curation plan: ranges to summarize or omit, chosen by relevance to its
+ * current focus. Everything unmarked stays verbatim with its original roles.
+ * Each marked range is replaced through the shipped basic backend's region
+ * transaction (lock, log-only compaction events, shrink check, replacement
+ * message), so the shadowed originals stay in the session log.
+ * `context_recall`, which reads them back, is declared only in sessions that
+ * have been curated at least once.
  *
- * Context-overflow recovery, model-switch pressure, and manual `/compact`
- * remain the basic backend's, which is also the fallback when a curation
- * session fails.
+ * The plugin owns no overflow recovery, model-switch pressure, or `/compact`:
+ * whatever compaction the composition already mounts keeps doing those, and
+ * stays the fallback when a curation session fails.
+ *
+ * Mount it inside a group that isolates `compaction`, so its engine instance
+ * never collides with a compaction service the host or a preset provides.
  * @module @kirkchinese/dsh-self-curation
  */
 
@@ -24,15 +30,16 @@ import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { runCurationDialogue } from './src/dialogue.js'
 import { registerRecallTool } from './src/recall.js'
 import { buildSnapshot, renderIndex } from './src/snapshot.js'
-import { fmtTokens } from './src/text.js'
+import { CURATED_MARK } from './src/plan.js'
+import { blocksText, fmtTokens } from './src/text.js'
 
 const natural = () => z.number().step(1).min(0)
 
 /** Curation settings, nested under `curation` beside the basic backend's own settings. */
 const CurationConfig = z.object({
-  enabled: z.boolean().default(true).description('Run self-curation at the curation threshold; false behaves exactly like compaction-basic.'),
+  enabled: z.boolean().default(true).description('Run self-curation at the curation threshold; false leaves compaction entirely to the composition.'),
   thresholdTokens: natural().default(0).description('Absolute curation threshold in tokens; 0 derives it from the window.'),
-  thresholdRatio: z.number().min(0).max(1).default(0).description('Threshold as a fraction of the context window when thresholdTokens is 0; 0 uses the basic backend formula min(0.8W, W - maxTokens - 65536).'),
+  thresholdRatio: z.number().min(0).max(1).default(0).description('Threshold as a fraction of the context window when thresholdTokens is 0; 0 uses the basic backend formula min(0.8W, W - maxTokens - 65536), which also caps any setting.'),
   safetyMarginTokens: natural().default(32768).description('Threshold is capped at (window - reserved output - this margin).'),
   targetRatio: z.number().min(0.05).max(0.95).default(0.6).description('A commit must bring the context to at most targetRatio × threshold.'),
   protectTailTokens: natural().default(16000).description('Most recent tokens that are always kept verbatim.'),
@@ -67,7 +74,9 @@ export class SelfCurationEngine extends BasicCompactionEngine {
    */
   constructor(ctx, config = {}) {
     const { curation, ...basic } = config ?? {}
-    super(ctx, basic)
+    // The basic backend's own automatic listeners stay off: overflow recovery,
+    // model switches and plain pressure belong to the composition's compaction.
+    super(ctx, { ...basic, auto: false })
     this.curation = CurationConfig(curation ?? {})
     /** Pre-written summaries handed to the inherited region transaction, per agent. */
     this.pendingSummaries = new WeakMap()
@@ -75,10 +84,23 @@ export class SelfCurationEngine extends BasicCompactionEngine {
     this.busySessions = new WeakSet()
     /** Pressure at the last failed session, per Session. */
     this.failedAt = new WeakMap()
+    /** Per-session scan state for "has this session been curated". */
+    this.curatedScan = new WeakMap()
     this.debug('engine constructed')
+    ctx.on('agent/pre-step', async (payload, next) => {
+      const { agent, signal, messages } = payload
+      if (this.curation.enabled && !signal.aborted) {
+        try {
+          await this.curateIfNeeded(agent, signal, messages)
+        } catch (error) {
+          if (!signal.aborted) this.ctx.logger.warn(`self-curation skipped: ${errorText(error)}`)
+        }
+      }
+      return next()
+    }, { prepend: true })
     ctx.inject(['tools'], (toolsCtx) => {
       try {
-        registerRecallTool(toolsCtx)
+        registerRecallTool(toolsCtx, ({ agent }) => agent !== undefined && this.isCurated(agent.session))
         this.debug('recall tool registered')
       } catch (error) {
         this.debug(`recall tool registration failed: ${error instanceof Error ? error.stack : String(error)}`)
@@ -88,15 +110,16 @@ export class SelfCurationEngine extends BasicCompactionEngine {
   }
 
   /**
-   * Pressure runs self-curation; every other trigger, and any curation
-   * failure, is the basic backend's.
-   * @param {any} agent - agent whose latest routed request is measured.
-   * @param {'pressure'|'context-overflow'} trigger - why compaction is considered.
+   * Run one curation when the session is past the curation threshold. Never
+   * falls back by itself: the composition's own compaction runs after this
+   * listener and acts at its own threshold.
+   * @param {any} agent - the agent about to take a step.
    * @param {AbortSignal} signal - turn cancellation.
-   * @returns {Promise<any>} the last compaction result, or null.
+   * @param {readonly any[]} [incoming] - messages this step is about to admit;
+   *   they are not on the surface yet but will be in the next request.
+   * @returns {Promise<any>} the last applied compaction result, or null.
    */
-  async compactIfNeeded(agent, trigger, signal) {
-    if (trigger !== 'pressure' || !this.curation.enabled) return super.compactIfNeeded(agent, trigger, signal)
+  async curateIfNeeded(agent, signal, incoming = []) {
     const session = agent.session
     const header = session.requestHeader()
     if (header === undefined || header.config.provider === '' || header.config.model === '') return null
@@ -104,25 +127,50 @@ export class SelfCurationEngine extends BasicCompactionEngine {
 
     const policy = await this.curationPolicy(header, signal)
     const measurement = this.ctx.tokenMeter.measure(session, header)
-    if (measurement.totalTokens < policy.threshold) return null
+    let incomingTokens = 0
+    for (const message of incoming) incomingTokens += this.ctx.tokenMeter.estimateMessage(message)
+    const pressure = measurement.totalTokens + incomingTokens
+    if (pressure < policy.threshold) return null
     const failedAt = this.failedAt.get(session)
-    if (failedAt !== undefined && measurement.totalTokens < failedAt + this.curation.retryGrowthTokens) {
-      return super.compactIfNeeded(agent, trigger, signal)
-    }
+    if (failedAt !== undefined && pressure < failedAt + this.curation.retryGrowthTokens) return null
 
     this.busySessions.add(session)
     try {
-      const result = await this.curate(agent, header, measurement, policy, signal)
+      const result = await this.curate(agent, header, measurement, { ...policy, incomingTokens }, signal)
       this.failedAt.delete(session)
       return result
     } catch (error) {
       if (signal.aborted) throw error
-      this.failedAt.set(session, measurement.totalTokens)
-      this.ctx.logger.warn(`self-curation failed: ${errorText(error)}; basic compaction remains the fallback`)
-      return super.compactIfNeeded(agent, trigger, signal)
+      this.failedAt.set(session, pressure)
+      this.ctx.logger.warn(`self-curation failed: ${errorText(error)}; the composition's own compaction remains the fallback`)
+      return null
     } finally {
       this.busySessions.delete(session)
     }
+  }
+
+  /**
+   * Whether the session holds at least one self-curated replacement; scans
+   * only events appended since the previous call.
+   * @param {any} session - the agent-owned Session.
+   * @returns {boolean} true once a curated replacement exists.
+   */
+  isCurated(session) {
+    let state = this.curatedScan.get(session)
+    if (state === undefined) {
+      state = { scanned: 0, found: false }
+      this.curatedScan.set(session, state)
+    }
+    if (state.found) return true
+    for (let seq = state.scanned; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq)
+      if (event?.type === 'user/message' && blocksText(event.data?.content).includes(CURATED_MARK)) {
+        state.found = true
+        break
+      }
+    }
+    state.scanned = session.seq
+    return state.found
   }
 
   /**
@@ -155,12 +203,16 @@ export class SelfCurationEngine extends BasicCompactionEngine {
     if (window === undefined) throw new Error(`self-curation: no context window for ${provider}/${model}`)
     const reserve = header.config.maxTokens ?? info.defaultMaxTokens ?? 0
     const cfg = this.curation
+    // The composition's compaction checks after this listener; with default
+    // settings it fires at the basic formula, so a higher curation threshold
+    // would never be reached.
+    const basicDefault = Math.floor(Math.min(window * 0.8, window - reserve - 65_536))
     let threshold = cfg.thresholdTokens > 0
       ? cfg.thresholdTokens
       : cfg.thresholdRatio > 0
         ? Math.floor(window * cfg.thresholdRatio)
-        : Math.floor(Math.min(window * 0.8, window - reserve - 65_536))
-    threshold = Math.min(threshold, window - reserve - cfg.safetyMarginTokens)
+        : basicDefault
+    threshold = Math.min(threshold, basicDefault, window - reserve - cfg.safetyMarginTokens)
     if (threshold <= 0) throw new Error(`self-curation: no usable threshold for ${provider}/${model}`)
     return { window, reserve, threshold, target: Math.floor(threshold * cfg.targetRatio) }
   }
@@ -247,6 +299,9 @@ export class SelfCurationEngine extends BasicCompactionEngine {
       + `~${fmtTokens(measurement.totalTokens)} -> ~${fmtTokens(after)} tokens`,
     )
     if (last === null) throw new Error('no curated range could be applied')
+    const scan = this.curatedScan.get(session)
+    if (scan === undefined) this.curatedScan.set(session, { scanned: 0, found: true })
+    else scan.found = true
     if (after >= policy.threshold) this.failedAt.set(session, after)
     return last
   }
