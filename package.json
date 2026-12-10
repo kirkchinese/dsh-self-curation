@@ -1,6 +1,6 @@
 {
   "name": "@kirkchinese/dsh-self-curation",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Self-curated context compaction for DeepSeek Harness: at the pressure threshold the model curates its own context by relevance (keep verbatim by reference, summarize, or omit); originals stay in the session log and can be recalled.",
   "keywords": [

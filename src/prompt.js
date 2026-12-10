@@ -57,9 +57,10 @@ export const CURATE_TOOL = {
  * The opening instruction of a curation session.
  * @param {import('./snapshot.js').Snapshot} snapshot - the session snapshot.
  * @param {{ threshold: number, target: number }} policy - resolved thresholds.
+ * @param {number} room - tokens the curation dialogue can use beyond the base.
  * @returns {string} the instruction text.
  */
-export function buildInstruction(snapshot, policy) {
+export function buildInstruction(snapshot, policy, room) {
   const { nodes, protectedFromIdx } = snapshot
   const protectedRange = protectedFromIdx < nodes.length
     ? `seq ${nodes[protectedFromIdx].seq}–${nodes[nodes.length - 1].seq}（约 ${fmtTokens(snapshot.tailTokens)}）`
@@ -77,6 +78,7 @@ export function buildInstruction(snapshot, policy) {
     `3. 系统提示和最近的部分 ${protectedRange} 受保护，不能改动。`,
     `4. 提交时，整理后的总量必须 ≤ ${fmtTokens(policy.target)} tokens。`,
     '5. 概括用对话本身的语言；需要原话的地方直接引用：用户原话、报错、路径、命令、数字，以及标识符的完整写法（函数名、事件名、文件名，不要省略前缀）。',
+    `6. 这段整理对话本身也占上下文：除了现有内容，还能容纳约 ${fmtTokens(Math.max(0, room))} tokens 的往来。不够时，程序会清掉这段整理对话里的往来记录（查看结果和你的思考），你已做的标记都会保留，可以接着做。`,
     '',
     '工具 context_curate：',
     '- op=view：查看分段细目（每个节点的 seq、类型、tokens、开头内容），参数 segments 或 from_seq/to_seq。',
@@ -99,3 +101,27 @@ export const NUDGE_TRUNCATED = '上一条输出到了长度上限被截断，其
 
 /** Returned for any tool other than context_curate during a session. */
 export const OTHER_TOOL_ERROR = '整理过程中只能调用 context_curate。'
+
+/**
+ * Note that resumes a curation dialogue after its scratch exchanges were cleared.
+ * @param {import('./plan.js').CurationPlan} plan - the plan, with every mark made so far.
+ * @param {number} restarts - how many times the dialogue has been cleared.
+ * @returns {string} the note, appended to the instruction.
+ */
+export function buildResumeNote(plan, restarts) {
+  return [
+    `【续】整理对话的空间用完了（第 ${restarts} 次），之前的往来记录（查看结果和你的思考）已经清掉。`,
+    plan.marks.length > 0 ? `你已做的 ${plan.marks.length} 个标记都保留着，当前计划如下：` : '目前还没有标记。当前计划如下：',
+    plan.preview(),
+    '请接着整理：需要时可以重新 view，继续 mark，确认后 commit。',
+  ].join('\n')
+}
+
+/**
+ * Low-room notice appended to a tool result.
+ * @param {number} remaining - estimated tokens still usable by the dialogue.
+ * @returns {string} the notice.
+ */
+export function roomNote(remaining) {
+  return `（提示：整理对话还能容纳约 ${fmtTokens(Math.max(0, remaining))} tokens 的往来。用完时，这段整理对话的往来记录会被清掉，你已做的标记会保留。）`
+}

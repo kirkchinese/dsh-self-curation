@@ -27,7 +27,7 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import { runCurationDialogue } from './src/dialogue.js'
+import { CurationRoomError, runCurationDialogue } from './src/dialogue.js'
 import { registerRecallTool } from './src/recall.js'
 import { buildSnapshot, renderIndex } from './src/snapshot.js'
 import { CURATED_MARK } from './src/plan.js'
@@ -47,6 +47,8 @@ const CurationConfig = z.object({
   maxSteps: z.number().step(1).min(1).default(16).description('Model calls allowed per curation session.'),
   maxOutputTokens: z.number().step(1).min(1024).default(32000).description('Output cap of each curation call.'),
   retryGrowthTokens: natural().default(32000).description('After a failed session, wait for this much growth before trying again.'),
+  maxRestarts: z.number().step(1).min(0).default(3).description('Times a curation dialogue may clear its scratch exchanges when it runs out of room; marks are kept.'),
+  testRoomTokens: natural().default(0).description('Testing only: pretend the curation dialogue has only this much room beyond its base (0 = the real window).'),
   provider: z.string().default('').description('Curation route provider; empty uses the conversation route.'),
   model: z.string().default('').description('Curation route model; empty uses the conversation route.'),
   logDir: z.string().default('').description('Directory for one JSON record per curation session; empty disables logging.'),
@@ -255,7 +257,7 @@ export class SelfCurationEngine extends BasicCompactionEngine {
         ctx: this.ctx, session, header, snapshot, policy, config: this.curation, route, signal,
       })
     } catch (error) {
-      await this.writeLog({ ...record, outcome: 'dialogue-failed', error: errorText(error), durationMs: Date.now() - startedAt })
+      await this.writeLog({ ...record, outcome: error instanceof CurationRoomError ? 'no-room' : 'dialogue-failed', error: errorText(error), durationMs: Date.now() - startedAt })
       throw error
     }
 
@@ -286,6 +288,7 @@ export class SelfCurationEngine extends BasicCompactionEngine {
       outcome: applied.length > 0 ? 'applied' : 'nothing-applied',
       after,
       steps: dialogue.steps,
+      restarts: dialogue.restarts,
       usage: dialogue.usage,
       marks: dialogue.plan.marks.map(({ startSeq, endSeq, spanLow, spanHigh, action, text, rangeTokens, replacementTokens }) => ({
         startSeq, endSeq, spanLow, spanHigh, action, text, rangeTokens, replacementTokens,
@@ -295,7 +298,7 @@ export class SelfCurationEngine extends BasicCompactionEngine {
       durationMs: Date.now() - startedAt,
     })
     this.ctx.logger.info(
-      `self-curation: applied ${applied.length}/${dialogue.plan.marks.length} marks in ${dialogue.steps} steps, `
+      `self-curation: applied ${applied.length}/${dialogue.plan.marks.length} marks in ${dialogue.steps} steps (${dialogue.restarts} restarts), `
       + `~${fmtTokens(measurement.totalTokens)} -> ~${fmtTokens(after)} tokens`,
     )
     if (last === null) throw new Error('no curated range could be applied')
