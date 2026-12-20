@@ -28,7 +28,9 @@ const TEXT = {
   zh: {
     summary: (low, high, tokens) => `${CURATED_MARK}概括】seq ${low}–${high}（原文约 ${fmtTokens(tokens)} tokens）`,
     drop: (low, high, tokens, note) => `${CURATED_MARK}省略】seq ${low}–${high}（原文约 ${fmtTokens(tokens)} tokens）：${note || '与当前焦点无关'}。`,
-    archive: path => `原文存档：${path}（可用 read 或 grep 查看）`,
+    archive: (path, action) => (action === 'summarize'
+      ? `原文存档：${path}\n这里只是概括。需要其中的细节（原话、数字、代码、路径、标识符）时，以存档原文为准：先用 read 或 grep 查看，再回答。`
+      : `原文存档：${path}\n需要这部分内容时，先用 read 或 grep 查看存档原文。`),
     noArchive: (low, high) => `原文仍在会话记录里（seq ${low}–${high}），可在“自整理”面板查看。`,
     noSegment: id => `没有分段 ${id}`,
     needRange: '需要 segment 或 from_seq',
@@ -61,7 +63,9 @@ const TEXT = {
   en: {
     summary: (low, high, tokens) => `${CURATED_MARK}summary】seq ${low}–${high} (about ${fmtTokens(tokens)} tokens originally)`,
     drop: (low, high, tokens, note) => `${CURATED_MARK}omitted】seq ${low}–${high} (about ${fmtTokens(tokens)} tokens): ${note || 'unrelated to the current focus'}.`,
-    archive: path => `Original archived at: ${path} (use read or grep to look inside)`,
+    archive: (path, action) => (action === 'summarize'
+      ? `Original archived at: ${path}\nThis is only a summary. When you need its details (exact words, numbers, code, paths, identifiers), the archive is authoritative: read or grep it before answering.`
+      : `Original archived at: ${path}\nWhen you need this part, read or grep the archived original first.`),
     noArchive: (low, high) => `The original is still in the session log (seq ${low}–${high}) and can be viewed in the Self-curation panel.`,
     noSegment: id => `no segment ${id}`,
     needRange: 'segment or from_seq is required',
@@ -120,7 +124,7 @@ export class CurationPlan {
     const head = mark.action === 'summarize'
       ? `${t.summary(mark.spanLow, mark.spanHigh, mark.rangeTokens)}\n${mark.text}`
       : t.drop(mark.spanLow, mark.spanHigh, mark.rangeTokens, mark.text)
-    const tail = archivePath === undefined ? t.noArchive(mark.spanLow, mark.spanHigh) : t.archive(archivePath)
+    const tail = archivePath === undefined ? t.noArchive(mark.spanLow, mark.spanHigh) : t.archive(archivePath, mark.action)
     return `${head}\n${tail}`
   }
 

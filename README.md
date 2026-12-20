@@ -13,7 +13,7 @@ Ordinary compaction keeps the newest messages and has another request summarize 
 1. **Trigger**: before each step the plugin measures the context. By default 35% of the window is kept for curation: with a 1M window, curation starts near 682K, always before the preset's own compaction would.
 2. **The room**: the original task is paused. The model sees its **whole context**, followed by one instruction message with a segment index, the rules, and live "used / total / left" figures.
 3. **Curation**: the model writes `<curate>{…}</curate>` commands in its reply: view segment details, read a node in full by pages, mark ranges to summarize, omit or keep, look at the scratch paper (the curated context and its size), and return done. Anything it does not mark stays verbatim, with its roles and text unchanged.
-4. **Applying**: marks go through DSH's own compaction transaction. Each replaced original is archived as a file whose path the replacement text carries; the model can read it later with its own `read` / `grep`.
+4. **Applying**: marks go through DSH's own compaction transaction. Each replaced original is archived as a file; the replacement text carries its path and says "this is only a summary; for details the archive is authoritative, read or grep it before answering", which guides weaker models back to the source.
 5. **Leaving**: only when the context is at or below the target (60% of the threshold by default) and the model returns done does the task continue. The curation dialogue itself does not stay in the later context.
 
 ### What the room guarantees
@@ -56,9 +56,9 @@ Uninstall with `dsh plugin --profile web remove @kirkchinese/dsh-self-curation`.
 ## Use
 
 - **Side panel**: pick "Self-curation" from the right sidebar's "+" in a conversation, or click the "Curate xx%" button left of the composer. The panel shows usage against the thresholds, live progress while curating, and every curation: what each round did, the archived original of each mark (viewable in place), and the full room dialogue.
-- **Manual curation**: the panel's "Curate" button, or `/curate` in the chat. It curates once when the next step starts, threshold or not, with no size requirement. When the agent is idle, that is when you send your next message.
+- **Curate now**: the panel's "Curate" button, or `/curate` in the chat. It curates once, threshold or not, with no size requirement. When the agent is idle, the plugin opens a turn at once and the turn closes right after the curation, adding no message and no model reply. During a task, it runs before the next step.
 - **Pause per session**: the panel switch, or `/curate pause` and `/curate resume`. A manual curation still works while paused.
-- **Status**: `/curate status`; `/curate cancel` cancels a queued curation.
+- **Status**: `/curate status`; `/curate cancel` cancels a curation that has not run yet (during a task, or for a session that is not loaded).
 - **Settings**: this plugin's **Configure** page under Plugins. Every setting is live: saving applies it to all sessions at once without a restart, and the change is written to the current profile's `cordis.patch.yml`.
 
 ## Settings (under `curation`)
@@ -101,7 +101,7 @@ All of it stays on the machine.
 
 ## Known limitations
 
-- A manual curation runs when the next step starts; when idle, that is your next message. DSH's compaction transaction belongs inside a turn, and the plugin does not open a turn by itself.
+- How "curate now" works: the plugin wakes an idle agent with a notice whose source kind is `self-curation`, curates before that step, then rejects the step (`PreStepDecision` `reject`), so the notice never enters history and the model does not reply; the chat shows one empty turn row. A running task is not interrupted; it curates before its next step.
 - Reading an archive needs file tools such as `read` / `grep`. A preset without them (plain chat) cannot read archives, though the originals remain in the session log and in the panel.
 - When the messages a single step brings in are larger than the target by themselves (a paste of several hundred thousand tokens), they are not in the session yet and cannot be curated, so the target may be out of reach; the room gives up and the preset's compaction and DSH's overflow recovery take over.
 - The cooldown after giving up is kept in memory; a restarted process tries again.

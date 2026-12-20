@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CurationConfig, SelfCurationEngine } from '../index.js'
+import { CurationConfig, SelfCurationEngine, WAKE_KIND } from '../index.js'
 import { RecordStore } from '../src/records.js'
 import { cmd, fakeModel, makeMeter, makeSession } from './helpers.mjs'
 
@@ -63,8 +63,9 @@ test('an unfinished round applies its marks and the next round is told to contin
   assert.ok(record.after <= policy.target)
   // the archive of round 1 holds the original text and the replacement points at it
   const replacement = session.deriveEventMessage(session.eventAt(session.surface.nodes[1])).content[0].text
-  const path = /原文存档：(\S+)（/.exec(replacement)?.[1]
+  const path = /原文存档：(\S+)/.exec(replacement)?.[1]
   assert.ok(path !== undefined, replacement)
+  assert.match(replacement, /以存档原文为准|先用 read 或 grep 查看存档原文/)
   const archived = await readFile(path, 'utf8')
   assert.match(archived, /问题 1：x/)
   // the record is saved and listed
@@ -85,7 +86,8 @@ test('a re-curated range archives the original messages, not the earlier summary
   await engine.runRoom(agent, header, policy, { manual: false, incomingTokens: 0, signal: new AbortController().signal })
   const replacement = session.deriveEventMessage(session.eventAt(session.surface.nodes[1])).content[0].text
   assert.match(replacement, /seq 1–\d+/, 'the span cites original log seqs')
-  const path = /原文存档：(\S+)（/.exec(replacement)?.[1]
+  assert.match(replacement, /以存档原文为准/)
+  const path = /原文存档：(\S+)/.exec(replacement)?.[1]
   const archived = await readFile(path, 'utf8')
   assert.match(archived, /问题 1：x/, 'expanded through the earlier replacement')
   assert.doesNotMatch(archived, /第一轮的概括/)
@@ -125,8 +127,9 @@ test('per-session settings persist', async () => {
 test('the /curate command queues, pauses and resumes, and the overview reflects it', async () => {
   const { engine, agent, dir, session } = await makeEngine([])
   engine.ctx.get = () => undefined
-  const idle = { ...agent, status: 'idle' }
-  assert.match((await engine.runCommand({ agent: idle, rawInput: '' })).text, /下一步开始时整理/)
+  const idle = { ...agent, status: 'idle', sent: [], followup(message) { this.sent.push(message) } }
+  assert.match((await engine.runCommand({ agent: idle, rawInput: '' })).text, /开始整理/)
+  assert.equal(idle.sent.length, 1, 'an idle agent is woken at once')
   assert.deepEqual(await engine.records.session(session.id), { paused: false, requested: true })
   assert.match((await engine.runCommand({ agent: idle, rawInput: ' pause ' })).text, /已暂停/)
   assert.match((await engine.runCommand({ agent: idle, rawInput: 'resume' })).text, /已恢复/)
@@ -175,5 +178,59 @@ test('a failed room request still applies the marks made before it, and the next
   assert.equal(record.outcome, 'done')
   assert.equal(record.rounds.length, 2)
   void model
+  await rm(dir, { recursive: true, force: true })
+})
+
+/** A live agent double: records follow-ups and reports a status. */
+function liveAgent(session, status) {
+  return { session, status, sent: [], followup(message) { this.sent.push(message) } }
+}
+
+function withLiveAgent(engine, agent) {
+  engine.ctx.get = name => (name === 'agents' ? { get: id => (id === agent.session.id ? agent : undefined) } : undefined)
+  engine.ctx.llm.resolveModelInfo = async () => ({ context: { contextWindow: 1_000_000 }, defaultMaxTokens: 0 })
+}
+
+test('an idle request wakes the agent; that step runs the room and is rejected, so no message or reply is added', async () => {
+  const script = [cmd({ op: 'mark', actions: [{ action: 'drop', segment: 'S1', to_segment: 'S2', text: '早期话题' }] }), cmd({ op: 'done' })]
+  const { engine, dir, session, model } = await makeEngine(script)
+  const agent = liveAgent(session, 'idle')
+  withLiveAgent(engine, agent)
+  assert.equal(await engine.requestCuration(session.id), 'now')
+  assert.equal(agent.sent.length, 1)
+  assert.equal(agent.sent[0].source.kind, WAKE_KIND)
+  assert.equal(agent.sent[0].role, 'user')
+  let nextCalled = false
+  const decision = await engine.handlePreStep({ agent, signal: new AbortController().signal, messages: agent.sent }, async () => { nextCalled = true; return { kind: 'enter', messages: agent.sent } })
+  assert.deepEqual(decision, { kind: 'reject' })
+  assert.equal(nextCalled, false)
+  assert.equal(model.calls.length, 2, 'the room ran')
+  const history = await engine.records.history(session.id)
+  assert.equal(history[0].trigger, 'manual')
+  assert.equal(history[0].outcome, 'done')
+  assert.deepEqual(await engine.records.session(session.id), { paused: false, requested: false })
+  await rm(dir, { recursive: true, force: true })
+})
+
+test('a step that also carries a person\'s message is never rejected', async () => {
+  const { engine, dir, session } = await makeEngine([cmd({ op: 'done' })])
+  const agent = liveAgent(session, 'idle')
+  withLiveAgent(engine, agent)
+  await engine.requestCuration(session.id)
+  const person = { id: 'm-new', role: 'user', content: [{ type: 'text', text: '新问题' }], source: { kind: 'user' } }
+  let nextCalled = false
+  const decision = await engine.handlePreStep({ agent, signal: new AbortController().signal, messages: [...agent.sent, person] }, async () => { nextCalled = true; return { kind: 'enter', messages: [person] } })
+  assert.equal(nextCalled, true)
+  assert.equal(decision.kind, 'enter')
+  await rm(dir, { recursive: true, force: true })
+})
+
+test('a running agent curates at its next step without being woken', async () => {
+  const { engine, dir, session } = await makeEngine([])
+  const agent = liveAgent(session, 'running')
+  withLiveAgent(engine, agent)
+  assert.equal(await engine.requestCuration(session.id), 'next-step')
+  assert.equal(agent.sent.length, 0)
+  assert.equal((await engine.records.session(session.id)).requested, true)
   await rm(dir, { recursive: true, force: true })
 })

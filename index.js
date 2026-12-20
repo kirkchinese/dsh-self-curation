@@ -32,6 +32,7 @@ import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { ArchiveStore } from './src/archive.js'
 import { buildView } from './src/fold.js'
 import { resolvePolicy } from './src/policy.js'
@@ -47,6 +48,23 @@ const natural = () => z.number().step(1).min(0)
 const INSTRUCTION_TOKENS = 12_000
 /** Largest archive text the panel may read in one request. */
 const ARCHIVE_READ_LIMIT = 400_000
+/** Source kind of the notice that wakes an idle agent for a requested curation. */
+export const WAKE_KIND = 'self-curation'
+
+/**
+ * Whether a message is this plugin's wake notice.
+ * @param {any} message - an incoming user message.
+ * @returns {boolean} true for the wake notice.
+ */
+export function isWake(message) {
+  return message?.source?.kind === WAKE_KIND
+}
+
+/** Text of the wake notice; it is rejected with its step and never reaches the model. */
+const WAKE_TEXT = {
+  zh: { text: '<system-reminder>用户请求整理上下文。这条提醒本应在整理后随这一步一起撤下；如果你看到了它，说明整理没有运行。请只用一句话告诉用户“整理没有运行”。</system-reminder>', summary: '请求整理上下文' },
+  en: { text: '<system-reminder>The user asked to curate the context. This notice should have been withdrawn with its step after the curation; if you can see it, the curation did not run. Reply with one sentence telling the user the curation did not run.</system-reminder>', summary: 'Context curation requested' },
+}
 
 /** Curation settings, nested under `curation` beside the basic backend's own settings. */
 export const CurationConfig = z.object({
@@ -103,7 +121,7 @@ export function resolveDataDir(configured) {
 /** Replies of the `/curate` command. */
 const COMMAND_TEXT = {
   zh: {
-    queuedIdle: '已安排：下一步开始时整理上下文（也就是你发送下一条消息时）。这次没有大小要求，按模型的判断整理。',
+    started: '开始整理：马上开启一个回合来整理上下文，整理完这个回合直接结束，不会追加消息或回复。这次没有大小要求，按模型的判断整理。',
     queuedRunning: '已安排：当前任务的下一步开始时整理上下文。',
     busy: '正在整理中。',
     paused: '本会话的自动整理已暂停（手动 /curate 仍然可用）。',
@@ -112,10 +130,10 @@ const COMMAND_TEXT = {
     disabled: '自整理已在插件设置里关闭（curation.enabled = false）。',
     usage: '用法：/curate [now|pause|resume|cancel|status]',
     status: s => `自整理：${s.enabled ? '开启' : '关闭'}${s.paused ? '，本会话已暂停' : ''}${s.requested ? '，已安排一次整理' : ''}。上下文约 ${s.tokens} / 整理阈值 ${s.threshold}（窗口 ${s.window}）。${s.last}`,
-    last: r => (r === undefined ? '本会话还没有整理过。' : `上次整理：${r.outcome}，${fmtTokens(r.before ?? 0)} → ${fmtTokens(r.after ?? 0)}，${r.rounds} 轮 ${r.steps} 步。`),
+    last: r => (r === undefined ? '本会话还没有整理过。' : `上次整理：${({ done: '完成', 'gave-up': '放弃', 'no-room': '空间不足', error: '出错', cancelled: '已取消', 'nothing-curatable': '无可整理' })[r.outcome] ?? r.outcome}，${fmtTokens(r.before ?? 0)} → ${fmtTokens(r.after ?? 0)}，${r.rounds} 轮 ${r.steps} 步。`),
   },
   en: {
-    queuedIdle: 'Queued: the context will be curated when the next step starts (when you send your next message). There is no size requirement; the model curates as it sees fit.',
+    started: 'Curating now: a turn opens for the curation and closes right after it, adding no message or reply. There is no size requirement; the model curates as it sees fit.',
     queuedRunning: 'Queued: the context will be curated at the next step of the current task.',
     busy: 'Curation is already running.',
     paused: 'Automatic curation is paused for this session (a manual /curate still works).',
@@ -124,7 +142,7 @@ const COMMAND_TEXT = {
     disabled: 'Self-curation is turned off in the plugin settings (curation.enabled = false).',
     usage: 'Usage: /curate [now|pause|resume|cancel|status]',
     status: s => `Self-curation: ${s.enabled ? 'on' : 'off'}${s.paused ? ', paused for this session' : ''}${s.requested ? ', one curation queued' : ''}. Context about ${s.tokens} / curation threshold ${s.threshold} (window ${s.window}). ${s.last}`,
-    last: r => (r === undefined ? 'This session has not been curated yet.' : `Last curation: ${r.outcome}, ${fmtTokens(r.before ?? 0)} → ${fmtTokens(r.after ?? 0)}, ${r.rounds} rounds ${r.steps} steps.`),
+    last: r => (r === undefined ? 'This session has not been curated yet.' : `Last curation: ${({ done: 'done', 'gave-up': 'gave up', 'no-room': 'no room', error: 'error', cancelled: 'cancelled', 'nothing-curatable': 'nothing to curate' })[r.outcome] ?? r.outcome}, ${fmtTokens(r.before ?? 0)} → ${fmtTokens(r.after ?? 0)}, ${r.rounds} rounds ${r.steps} steps.`),
   },
 }
 
@@ -161,17 +179,7 @@ export class SelfCurationEngine extends BasicCompactionEngine {
     /** Change listeners (session id) for status displays. */
     this.listeners = new Set()
 
-    ctx.on('agent/pre-step', async (payload, next) => {
-      const { agent, signal, messages } = payload
-      if (!signal.aborted) {
-        try {
-          await this.onPreStep(agent, signal, messages ?? [])
-        } catch (error) {
-          if (!signal.aborted) this.ctx.logger.warn(`self-curation skipped: ${errorText(error)}`)
-        }
-      }
-      return next()
-    }, { prepend: true })
+    ctx.on('agent/pre-step', (payload, next) => this.handlePreStep(payload, next), { prepend: true })
 
     ctx.plugin(CurationRemote, {
       request: (request, signal) => this.handleRequest(request, signal),
@@ -254,26 +262,56 @@ export class SelfCurationEngine extends BasicCompactionEngine {
   }
 
   /**
+   * The `agent/pre-step` listener.
+   * @param {{ agent: any, signal: AbortSignal, messages?: any[] }} payload - the proposed step.
+   * @param {() => Promise<any>} next - the rest of the waterfall.
+   * @returns {Promise<any>} the step decision.
+   */
+  async handlePreStep(payload, next) {
+    const { agent, signal } = payload
+    const messages = payload.messages ?? []
+    // A step proposed only for this plugin's wake notice (no message from a
+    // person) exists to run the curation: it is rejected afterwards, so the
+    // turn closes without a model call and the notice never enters history.
+    const ownWake = messages.some(isWake) && !messages.some(message => message?.source?.kind === 'user')
+    if (!signal.aborted) {
+      try {
+        await this.onPreStep(agent, signal, messages, ownWake)
+      } catch (error) {
+        if (!signal.aborted) this.ctx.logger.warn(`self-curation skipped: ${errorText(error)}`)
+      }
+    }
+    if (ownWake) return { kind: 'reject' }
+    return next()
+  }
+
+  /**
    * Decide whether this step enters the room, and run it.
    * @param {any} agent - the agent about to take a step.
    * @param {AbortSignal} signal - turn cancellation.
    * @param {readonly any[]} incoming - messages this step is about to admit.
    */
-  async onPreStep(agent, signal, incoming) {
+  async onPreStep(agent, signal, incoming, ownWake = false) {
     const session = agent.session
     const sessionId = String(session.id)
     const curation = this.curation
     if (!curation.enabled || this.busySessions.has(sessionId)) return
     const settings = await this.records.session(sessionId)
-    const manual = settings.requested
+    const manual = settings.requested || ownWake
     if (settings.paused && !manual) return
     const header = session.requestHeader()
-    if (header === undefined || header.config.provider === '' || header.config.model === '') return
+    if (header === undefined || header.config.provider === '' || header.config.model === '') {
+      if (manual) {
+        await this.records.updateSession(sessionId, { requested: false })
+        this.emitChange(sessionId)
+      }
+      return
+    }
 
     const policy = await this.policyFor(header, signal)
     const measurement = this.ctx.tokenMeter.measure(session, header)
     let incomingTokens = 0
-    for (const message of incoming) incomingTokens += this.ctx.tokenMeter.estimateMessage(message)
+    for (const message of incoming) if (!isWake(message)) incomingTokens += this.ctx.tokenMeter.estimateMessage(message)
     const pressure = measurement.totalTokens + incomingTokens
     if (!manual && pressure < policy.threshold) return
     const failedAt = this.failedAt.get(sessionId)
@@ -540,6 +578,34 @@ export class SelfCurationEngine extends BasicCompactionEngine {
   }
 
   /**
+   * Request one manual curation. An idle agent is woken at once with a notice
+   * whose step is rejected after the curation; a running agent curates when
+   * its next step starts; an unloaded session curates when it is next used.
+   * @param {string} sessionId - the session id.
+   * @param {any} [agent] - the live agent, when the caller has it.
+   * @returns {Promise<'now' | 'next-step' | 'next-use'>} when the curation will run.
+   */
+  async requestCuration(sessionId, agent) {
+    if (this.busySessions.has(sessionId)) throw new Error('curation is already running in this session')
+    await this.records.updateSession(sessionId, { requested: true })
+    const live = agent ?? this.liveAgent(sessionId)
+    let when = 'next-use'
+    if (live !== undefined) {
+      when = 'next-step'
+      if (live.status === 'idle') {
+        const wake = WAKE_TEXT[this.roomLanguage(live.session)]
+        live.followup(createUserMessage({
+          content: [{ type: 'text', text: wake.text }],
+          source: { kind: WAKE_KIND, form: 'notice', summary: wake.summary },
+        }))
+        when = 'now'
+      }
+    }
+    this.emitChange(sessionId)
+    return when
+  }
+
+  /**
    * The live agent of a session, when it is loaded.
    * @param {string} sessionId - the session id.
    * @returns {any | undefined} the agent.
@@ -623,11 +689,16 @@ export class SelfCurationEngine extends BasicCompactionEngine {
         await this.records.updateSession(request.sessionId, { paused: request.paused })
         this.emitChange(request.sessionId)
         return this.overview(request.sessionId, signal)
-      case 'curate':
-        if (this.busySessions.has(request.sessionId) && request.cancel !== true) throw new Error('curation is already running in this session')
-        await this.records.updateSession(request.sessionId, { requested: request.cancel !== true })
-        this.emitChange(request.sessionId)
-        return this.overview(request.sessionId, signal)
+      case 'curate': {
+        if (request.cancel === true) {
+          await this.records.updateSession(request.sessionId, { requested: false })
+          this.emitChange(request.sessionId)
+          return this.overview(request.sessionId, signal)
+        }
+        if (!this.curation.enabled) throw new Error('self-curation is turned off (curation.enabled = false)')
+        const when = await this.requestCuration(request.sessionId)
+        return { ...(await this.overview(request.sessionId, signal)), when }
+      }
       case 'archive':
         return this.readArchive(request.path)
       default:
@@ -663,12 +734,12 @@ export class SelfCurationEngine extends BasicCompactionEngine {
     const verb = rawInput.trim().toLowerCase() || 'now'
     try {
       switch (verb) {
-        case 'now':
+        case 'now': {
           if (!this.curation.enabled) return { kind: 'error', text: t.disabled }
           if (this.busySessions.has(sessionId)) return { kind: 'error', text: t.busy }
-          await this.records.updateSession(sessionId, { requested: true })
-          this.emitChange(sessionId)
-          return { kind: 'success', text: agent.status === 'running' ? t.queuedRunning : t.queuedIdle }
+          const when = await this.requestCuration(sessionId, agent)
+          return { kind: 'success', text: when === 'now' ? t.started : t.queuedRunning }
+        }
         case 'pause':
           await this.records.updateSession(sessionId, { paused: true })
           this.emitChange(sessionId)
