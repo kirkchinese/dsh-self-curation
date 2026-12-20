@@ -1,0 +1,13 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="self-curation-ink" x1="8" y1="8" x2="29" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AB8F2" />
+      <stop offset="1" stop-color="#6A6FD6" />
+    </linearGradient>
+  </defs>
+  <rect x="7.5" y="9" width="7.5" height="3.4" rx="1.7" fill="url(#self-curation-ink)" fill-opacity="0.4" />
+  <rect x="7.5" y="16.3" width="13" height="3.4" rx="1.7" fill="url(#self-curation-ink)" fill-opacity="0.7" />
+  <rect x="7.5" y="23.6" width="21" height="3.4" rx="1.7" fill="url(#self-curation-ink)" />
+  <path d="M24.6 18.9C28.3 17.6 29.2 12.5 25.6 10.4" stroke="url(#self-curation-ink)" stroke-width="2.3" stroke-linecap="round" />
+  <path d="M22.4 10.3L25.6 10.4L24.3 13.2" stroke="url(#self-curation-ink)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

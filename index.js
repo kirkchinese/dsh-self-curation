@@ -1,57 +1,75 @@
 /**
  * Self-curated context compaction for DeepSeek Harness.
  *
- * A host-level plugin: it changes no agent preset. A prepended `agent/pre-step`
- * listener runs before any preset's own compaction check; when a session
- * crosses the curation threshold, the conversation's own model is shown its
- * whole current context in a private side dialogue (the only place the
- * curation instruction and the `context_curate` tool ever appear) and edits a
- * curation plan: ranges to summarize or omit, chosen by relevance to its
- * current focus. Everything unmarked stays verbatim with its original roles.
- * Each marked range is replaced through the shipped basic backend's region
- * transaction (lock, log-only compaction events, shrink check, replacement
- * message), so the shadowed originals stay in the session log.
- * `context_recall`, which reads them back, is declared only in sessions that
- * have been curated at least once.
+ * A host-level plugin that changes no agent preset. A prepended
+ * `agent/pre-step` listener runs before any preset's own compaction check;
+ * when a session crosses the curation threshold, the agent's step is held in
+ * the curation room until the model returns done:
  *
- * The plugin owns no overflow recovery, model-switch pressure, or `/compact`:
- * whatever compaction the composition already mounts keeps doing those, and
- * stays the fallback when a curation session fails.
+ * - each round shows the conversation's own model its whole context (folded
+ *   only when the room would not fit otherwise), followed by one instruction
+ *   message; the model curates with `<curate>` commands written in its reply,
+ *   so the request keeps the conversation's exact prefix: system prompt, tool
+ *   declarations and tool history are untouched and the prompt cache applies;
+ * - marks are applied at the end of every round, through the shipped basic
+ *   backend's region transaction; a round that ends without done hands its
+ *   applied marks to the next round, which tells the model the curation is
+ *   not finished and lets it continue or return done;
+ * - the original of every curated range is archived as a private file whose
+ *   path the replacement text carries, readable with the agent's ordinary
+ *   `read` and `grep` tools.
  *
- * Mount it inside a group that isolates `compaction`, so its engine instance
- * never collides with a compaction service the host or a preset provides.
+ * Overflow recovery, model switches and `/compact` stay with the composition's
+ * own compaction, which is also the fallback when the room gives up.
+ * A Typert Remote service and a `/curate` command serve the browser panel and
+ * the chat; all `curation` settings are volatile and apply without a restart.
  * @module @kirkchinese/dsh-self-curation
  */
 
-import { appendFile, mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, sep } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import { CurationRoomError, runCurationDialogue } from './src/dialogue.js'
-import { registerRecallTool } from './src/recall.js'
-import { buildSnapshot, renderIndex } from './src/snapshot.js'
-import { CURATED_MARK } from './src/plan.js'
-import { blocksText, fmtTokens } from './src/text.js'
+import { ArchiveStore } from './src/archive.js'
+import { buildView } from './src/fold.js'
+import { resolvePolicy } from './src/policy.js'
+import { RecordStore, summarizeRecord } from './src/records.js'
+import { CurationRemote } from './src/remote.js'
+import { SAFETY_TOKENS, runRound } from './src/room.js'
+import { buildSnapshot } from './src/snapshot.js'
+import { blocksText, fmtTokens, looksCjk } from './src/text.js'
 
 const natural = () => z.number().step(1).min(0)
 
+/** Tokens the room instruction is assumed to take when deciding whether to fold. */
+const INSTRUCTION_TOKENS = 12_000
+/** Largest archive text the panel may read in one request. */
+const ARCHIVE_READ_LIMIT = 400_000
+
 /** Curation settings, nested under `curation` beside the basic backend's own settings. */
-const CurationConfig = z.object({
-  enabled: z.boolean().default(true).description('Run self-curation at the curation threshold; false leaves compaction entirely to the composition.'),
-  thresholdTokens: natural().default(0).description('Absolute curation threshold in tokens; 0 derives it from the window.'),
-  thresholdRatio: z.number().min(0).max(1).default(0).description('Threshold as a fraction of the context window when thresholdTokens is 0; 0 uses the basic backend formula min(0.8W, W - maxTokens - 65536), which also caps any setting.'),
-  safetyMarginTokens: natural().default(32768).description('Threshold is capped at (window - reserved output - this margin).'),
-  targetRatio: z.number().min(0.05).max(0.95).default(0.6).description('A commit must bring the context to at most targetRatio × threshold.'),
+export const CurationConfig = z.object({
+  enabled: z.boolean().default(true).description('Run self-curation. False leaves compaction entirely to the composition.'),
+  roomRatio: z.number().min(0.1).max(0.6).default(0.35).description('Share of the context window kept free for the curation room. 0.35 of a 1M window is about 367K, so curation starts near 682K.'),
+  thresholdTokens: natural().default(0).description('Absolute curation threshold in tokens; 0 derives it from roomRatio. Always capped at the composition compaction trigger.'),
+  targetRatio: z.number().min(0.05).max(0.95).default(0.6).description('Returning done requires the context to be at most targetRatio × threshold.'),
+  minRoomRatio: z.number().min(0.02).max(0.5).default(0.08).description('When less than this share of the window would be left for the room, the largest nodes are shown folded.'),
   protectTailTokens: natural().default(16000).description('Most recent tokens that are always kept verbatim.'),
   segmentTokens: natural().default(24000).description('Long turns are split into index segments of about this size.'),
-  maxSteps: z.number().step(1).min(1).default(16).description('Model calls allowed per curation session.'),
-  maxOutputTokens: z.number().step(1).min(1024).default(32000).description('Output cap of each curation call.'),
-  retryGrowthTokens: natural().default(32000).description('After a failed session, wait for this much growth before trying again.'),
-  maxRestarts: z.number().step(1).min(0).default(3).description('Times a curation dialogue may clear its scratch exchanges when it runs out of room; marks are kept.'),
-  testRoomTokens: natural().default(0).description('Testing only: pretend the curation dialogue has only this much room beyond its base (0 = the real window).'),
-  provider: z.string().default('').description('Curation route provider; empty uses the conversation route.'),
-  model: z.string().default('').description('Curation route model; empty uses the conversation route.'),
-  logDir: z.string().default('').description('Directory for one JSON record per curation session; empty disables logging.'),
+  maxRounds: z.number().step(1).min(1).default(6).description('Rounds the room may take before it gives up (also after two rounds without progress).'),
+  maxSteps: z.number().step(1).min(1).default(16).description('Model calls per round.'),
+  maxRestarts: z.number().step(1).min(0).default(3).description('Times a round may clear its scratch exchanges when it runs out of room; marks are kept.'),
+  maxOutputTokens: z.number().step(1).min(4096).default(32000).description('Output cap of each room call.'),
+  retryGrowthTokens: natural().default(32000).description('After the room gives up, wait for this much growth before trying again.'),
+  safetyMarginTokens: natural().default(32768).description('The threshold stays this far below the main conversation input limit.'),
+  language: z.union(['auto', 'zh', 'en']).default('auto').description('Language of the room instruction; auto follows the latest user message.'),
+  archive: z.boolean().default(true).description('Save the original of every curated range as a private file the agent can read back.'),
+  provider: z.string().default('').description('Room route provider; empty uses the conversation route.'),
+  model: z.string().default('').description('Room route model; empty uses the conversation route.'),
+  dataDir: z.string().default('').description('Directory for records and archives; empty uses <DSH home>/data/self-curation.'),
+  testRoomTokens: natural().default(0).description('Testing only: pretend the room has only this much space beyond its base (0 = the real window).'),
+  testWindowTokens: natural().default(0).description('Testing only: pretend the window is this size when sizing the room and folding (thresholds still use the real window).'),
 })
 
 /** Error text without throwing on odd values. */
@@ -60,124 +78,268 @@ function errorText(error) {
 }
 
 /**
- * Compaction backend whose pressure path lets the model curate its own context.
+ * Add one usage record into a running total.
+ * @param {Record<string, number>} total - running totals, mutated.
+ * @param {Record<string, unknown> | undefined} usage - usage to add.
+ */
+function addUsage(total, usage) {
+  if (usage === undefined || usage === null) return
+  for (const [key, value] of Object.entries(usage)) {
+    if (typeof value === 'number') total[key] = (total[key] ?? 0) + value
+  }
+}
+
+/**
+ * Default data directory: `<DSH home>/data/self-curation`.
+ * @param {string} configured - the configured directory, possibly empty.
+ * @returns {string} the directory.
+ */
+export function resolveDataDir(configured) {
+  if (configured.length > 0) return configured
+  const home = process.env.DSH_HOME !== undefined && process.env.DSH_HOME.length > 0 ? process.env.DSH_HOME : join(homedir(), '.dsh')
+  return join(home, 'data', 'self-curation')
+}
+
+/** Replies of the `/curate` command. */
+const COMMAND_TEXT = {
+  zh: {
+    queuedIdle: '已安排：下一步开始时整理上下文（也就是你发送下一条消息时）。这次没有大小要求，按模型的判断整理。',
+    queuedRunning: '已安排：当前任务的下一步开始时整理上下文。',
+    busy: '正在整理中。',
+    paused: '本会话的自动整理已暂停（手动 /curate 仍然可用）。',
+    resumed: '本会话的自动整理已恢复。',
+    cancelled: '已取消安排的整理。',
+    disabled: '自整理已在插件设置里关闭（curation.enabled = false）。',
+    usage: '用法：/curate [now|pause|resume|cancel|status]',
+    status: s => `自整理：${s.enabled ? '开启' : '关闭'}${s.paused ? '，本会话已暂停' : ''}${s.requested ? '，已安排一次整理' : ''}。上下文约 ${s.tokens} / 整理阈值 ${s.threshold}（窗口 ${s.window}）。${s.last}`,
+    last: r => (r === undefined ? '本会话还没有整理过。' : `上次整理：${r.outcome}，${fmtTokens(r.before ?? 0)} → ${fmtTokens(r.after ?? 0)}，${r.rounds} 轮 ${r.steps} 步。`),
+  },
+  en: {
+    queuedIdle: 'Queued: the context will be curated when the next step starts (when you send your next message). There is no size requirement; the model curates as it sees fit.',
+    queuedRunning: 'Queued: the context will be curated at the next step of the current task.',
+    busy: 'Curation is already running.',
+    paused: 'Automatic curation is paused for this session (a manual /curate still works).',
+    resumed: 'Automatic curation is resumed for this session.',
+    cancelled: 'The queued curation was cancelled.',
+    disabled: 'Self-curation is turned off in the plugin settings (curation.enabled = false).',
+    usage: 'Usage: /curate [now|pause|resume|cancel|status]',
+    status: s => `Self-curation: ${s.enabled ? 'on' : 'off'}${s.paused ? ', paused for this session' : ''}${s.requested ? ', one curation queued' : ''}. Context about ${s.tokens} / curation threshold ${s.threshold} (window ${s.window}). ${s.last}`,
+    last: r => (r === undefined ? 'This session has not been curated yet.' : `Last curation: ${r.outcome}, ${fmtTokens(r.before ?? 0)} → ${fmtTokens(r.after ?? 0)}, ${r.rounds} rounds ${r.steps} steps.`),
+  },
+}
+
+/**
+ * Compaction backend whose step-pressure path is the curation room.
  */
 export class SelfCurationEngine extends BasicCompactionEngine {
-  static inject = ['llm', 'tokenMeter', 'sessions']
+  static inject = [...BasicCompactionEngine.inject]
 
   static Config = z.object({
     ...BasicCompactionEngine.Config.dict,
-    curation: CurationConfig,
+    curation: CurationConfig.volatile(),
   })
 
   /**
    * @param {any} ctx - plugin context.
-   * @param {any} [config] - basic backend settings plus `curation`.
+   * @param {any} [config] - basic backend settings plus the volatile `curation` reference.
    */
   constructor(ctx, config = {}) {
     const { curation, ...basic } = config ?? {}
     // The basic backend's own automatic listeners stay off: overflow recovery,
     // model switches and plain pressure belong to the composition's compaction.
     super(ctx, { ...basic, auto: false })
-    this.curation = CurationConfig(curation ?? {})
-    /** Pre-written summaries handed to the inherited region transaction, per agent. */
+    /** Volatile reference (or plain object) holding the `curation` settings. */
+    this.curationRef = curation
+    /** Pre-written replacements handed to the inherited region transaction, per agent. */
     this.pendingSummaries = new WeakMap()
-    /** Sessions with a curation in flight. */
-    this.busySessions = new WeakSet()
-    /** Pressure at the last failed session, per Session. */
-    this.failedAt = new WeakMap()
-    /** Per-session scan state for "has this session been curated". */
-    this.curatedScan = new WeakMap()
-    this.debug('engine constructed')
+    /** Session ids with a room open. */
+    this.busySessions = new Set()
+    /** Pressure at the last room that gave up, per session id. */
+    this.failedAt = new Map()
+    /** Live progress of open rooms, per session id. */
+    this.progress = new Map()
+    /** Change listeners (session id) for status displays. */
+    this.listeners = new Set()
+
     ctx.on('agent/pre-step', async (payload, next) => {
       const { agent, signal, messages } = payload
-      if (this.curation.enabled && !signal.aborted) {
+      if (!signal.aborted) {
         try {
-          await this.curateIfNeeded(agent, signal, messages)
+          await this.onPreStep(agent, signal, messages ?? [])
         } catch (error) {
           if (!signal.aborted) this.ctx.logger.warn(`self-curation skipped: ${errorText(error)}`)
         }
       }
       return next()
     }, { prepend: true })
-    ctx.inject(['tools'], (toolsCtx) => {
-      try {
-        registerRecallTool(toolsCtx, ({ agent }) => agent !== undefined && this.isCurated(agent.session))
-        this.debug('recall tool registered')
-      } catch (error) {
-        this.debug(`recall tool registration failed: ${error instanceof Error ? error.stack : String(error)}`)
-        throw error
-      }
+
+    ctx.plugin(CurationRemote, {
+      request: (request, signal) => this.handleRequest(request, signal),
+      overview: (sessionId, signal) => this.overview(sessionId, signal),
+      subscribe: (sessionId, listener) => {
+        const fn = (changed) => {
+          if (changed === sessionId || changed === '*') listener()
+        }
+        this.listeners.add(fn)
+        return () => this.listeners.delete(fn)
+      },
     })
+
+    ctx.inject(['commands'], (commandsCtx) => {
+      commandsCtx.effect(() => commandsCtx.commands.register({
+        definitionId: '@kirkchinese/dsh-self-curation',
+        name: 'curate',
+        description: 'Self-curation: curate at the next step, or pause, resume or inspect it for this session',
+        input: { hint: '[now|pause|resume|cancel|status]' },
+        handler: invocation => this.runCommand(invocation),
+      }), 'self-curation: /curate')
+    })
+
+    ctx.on('loader/volatile-update', () => this.emitChange('*'))
+  }
+
+  /** @returns {ReturnType<typeof CurationConfig>} the current curation settings. */
+  get curation() {
+    const raw = this.curationRef !== null && typeof this.curationRef?.get === 'function' ? this.curationRef.get() : this.curationRef
+    if (this.parsedFrom !== raw || this.parsedCuration === undefined) {
+      this.parsedFrom = raw
+      this.parsedCuration = CurationConfig(raw ?? {})
+    }
+    return this.parsedCuration
+  }
+
+  /** @returns {string} the data directory for records and archives. */
+  get dataDir() {
+    return resolveDataDir(this.curation.dataDir)
+  }
+
+  /** @returns {RecordStore} records and per-session settings under the data directory. */
+  get records() {
+    const dir = this.dataDir
+    if (this.recordStore?.dir !== dir) this.recordStore = new RecordStore(dir)
+    return this.recordStore
+  }
+
+  /** @returns {ArchiveStore | undefined} the archive, when enabled. */
+  get archive() {
+    if (!this.curation.archive) return undefined
+    const dir = join(this.dataDir, 'archive')
+    if (this.archiveStore?.dir !== dir) this.archiveStore = new ArchiveStore(dir)
+    return this.archiveStore
   }
 
   /**
-   * Run one curation when the session is past the curation threshold. Never
-   * falls back by itself: the composition's own compaction runs after this
-   * listener and acts at its own threshold.
+   * Notify status listeners that a session's curation state changed.
+   * @param {string} sessionId - the session id, or '*' for every session.
+   */
+  emitChange(sessionId) {
+    for (const listener of this.listeners) {
+      try {
+        listener(sessionId)
+      } catch {
+        // a failing listener never affects the agent
+      }
+    }
+  }
+
+  /**
+   * Record live progress of an open room.
+   * @param {string} sessionId - the session id.
+   * @param {object | undefined} progress - progress, or undefined when closed.
+   */
+  setProgress(sessionId, progress) {
+    if (progress === undefined) this.progress.delete(sessionId)
+    else this.progress.set(sessionId, { ...this.progress.get(sessionId), ...progress, at: Date.now() })
+    this.emitChange(sessionId)
+  }
+
+  /**
+   * Decide whether this step enters the room, and run it.
    * @param {any} agent - the agent about to take a step.
    * @param {AbortSignal} signal - turn cancellation.
-   * @param {readonly any[]} [incoming] - messages this step is about to admit;
-   *   they are not on the surface yet but will be in the next request.
-   * @returns {Promise<any>} the last applied compaction result, or null.
+   * @param {readonly any[]} incoming - messages this step is about to admit.
    */
-  async curateIfNeeded(agent, signal, incoming = []) {
+  async onPreStep(agent, signal, incoming) {
     const session = agent.session
+    const sessionId = String(session.id)
+    const curation = this.curation
+    if (!curation.enabled || this.busySessions.has(sessionId)) return
+    const settings = await this.records.session(sessionId)
+    const manual = settings.requested
+    if (settings.paused && !manual) return
     const header = session.requestHeader()
-    if (header === undefined || header.config.provider === '' || header.config.model === '') return null
-    if (this.busySessions.has(session)) return null
+    if (header === undefined || header.config.provider === '' || header.config.model === '') return
 
-    const policy = await this.curationPolicy(header, signal)
+    const policy = await this.policyFor(header, signal)
     const measurement = this.ctx.tokenMeter.measure(session, header)
     let incomingTokens = 0
     for (const message of incoming) incomingTokens += this.ctx.tokenMeter.estimateMessage(message)
     const pressure = measurement.totalTokens + incomingTokens
-    if (pressure < policy.threshold) return null
-    const failedAt = this.failedAt.get(session)
-    if (failedAt !== undefined && pressure < failedAt + this.curation.retryGrowthTokens) return null
+    if (!manual && pressure < policy.threshold) return
+    const failedAt = this.failedAt.get(sessionId)
+    if (!manual && failedAt !== undefined && pressure < failedAt + curation.retryGrowthTokens) return
+    if (manual) await this.records.updateSession(sessionId, { requested: false })
 
-    this.busySessions.add(session)
+    this.busySessions.add(sessionId)
     try {
-      const result = await this.curate(agent, header, measurement, { ...policy, incomingTokens }, signal)
-      this.failedAt.delete(session)
-      return result
-    } catch (error) {
-      if (signal.aborted) throw error
-      this.failedAt.set(session, pressure)
-      this.ctx.logger.warn(`self-curation failed: ${errorText(error)}; the composition's own compaction remains the fallback`)
-      return null
+      const record = await this.runRoom(agent, header, policy, { manual, incomingTokens, signal })
+      if (record.outcome === 'done') this.failedAt.delete(sessionId)
+      else if (record.outcome !== 'cancelled' && !manual) this.failedAt.set(sessionId, pressure)
     } finally {
-      this.busySessions.delete(session)
+      this.busySessions.delete(sessionId)
+      this.setProgress(sessionId, undefined)
     }
   }
 
   /**
-   * Whether the session holds at least one self-curated replacement; scans
-   * only events appended since the previous call.
-   * @param {any} session - the agent-owned Session.
-   * @returns {boolean} true once a curated replacement exists.
+   * Thresholds for the conversation route of a request header.
+   * @param {any} header - request header.
+   * @param {AbortSignal} [signal] - cancellation.
+   * @returns {Promise<ReturnType<typeof resolvePolicy>>} the policy.
    */
-  isCurated(session) {
-    let state = this.curatedScan.get(session)
-    if (state === undefined) {
-      state = { scanned: 0, found: false }
-      this.curatedScan.set(session, state)
-    }
-    if (state.found) return true
-    for (let seq = state.scanned; seq < session.seq; seq += 1) {
-      const event = session.eventAt(seq)
-      if (event?.type === 'user/message' && blocksText(event.data?.content).includes(CURATED_MARK)) {
-        state.found = true
-        break
-      }
-    }
-    state.scanned = session.seq
-    return state.found
+  async policyFor(header, signal) {
+    const { provider, model } = header.config
+    const info = await this.ctx.llm.resolveModelInfo(provider, model, signal)
+    const window = info.context?.contextWindow
+    if (window === undefined) throw new Error(`self-curation: no context window for ${provider}/${model}`)
+    const reserve = header.config.maxTokens ?? info.defaultMaxTokens ?? 0
+    return resolvePolicy({ window, reserve, config: this.curation })
   }
 
   /**
-   * Hand a pre-written curated summary to the inherited region transaction;
-   * fall back to the basic summarizer otherwise.
+   * The route that curates: the configured one, or the conversation's.
+   * @param {any} header - request header.
+   * @returns {{ provider: string, model: string }} the route.
+   */
+  curationRoute(header) {
+    const curation = this.curation
+    return curation.provider !== '' && curation.model !== ''
+      ? { provider: curation.provider, model: curation.model }
+      : { provider: header.config.provider, model: header.config.model }
+  }
+
+  /**
+   * Language of the room instruction and of command replies.
+   * @param {any} session - the Session.
+   * @returns {'zh'|'en'} the language.
+   */
+  roomLanguage(session) {
+    const language = this.curation.language
+    if (language === 'zh' || language === 'en') return language
+    const nodes = session.surface.nodes
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      const event = session.eventAt(nodes[index])
+      if (event?.type !== 'user/message') continue
+      const message = session.deriveEventMessage(event)
+      if (message?.source?.kind !== 'user') continue
+      return looksCjk(blocksText(message.content)) ? 'zh' : 'en'
+    }
+    return 'zh'
+  }
+
+  /**
+   * Hand a pre-written replacement to the inherited region transaction; fall
+   * back to the basic summarizer otherwise.
    * @param {any} input - replayed region.
    * @param {any} agent - owning agent.
    * @param {AbortSignal} [signal] - cancellation.
@@ -193,145 +355,352 @@ export class SelfCurationEngine extends BasicCompactionEngine {
   }
 
   /**
-   * Resolve the curation threshold and commit target for the routed model.
+   * Run the room until the model returns done, or until it gives up.
+   * @param {any} agent - the agent.
    * @param {any} header - latest durable request header.
-   * @param {AbortSignal} signal - cancellation.
-   * @returns {Promise<{ window: number, reserve: number, threshold: number, target: number }>} policy.
+   * @param {ReturnType<typeof resolvePolicy>} policy - thresholds.
+   * @param {{ manual: boolean, incomingTokens: number, signal: AbortSignal }} options - room options.
+   * @returns {Promise<any>} the room record.
    */
-  async curationPolicy(header, signal) {
-    const { provider, model } = header.config
-    const info = await this.ctx.llm.resolveModelInfo(provider, model, signal)
-    const window = info.context?.contextWindow
-    if (window === undefined) throw new Error(`self-curation: no context window for ${provider}/${model}`)
-    const reserve = header.config.maxTokens ?? info.defaultMaxTokens ?? 0
-    const cfg = this.curation
-    // The composition's compaction checks after this listener; with default
-    // settings it fires at the basic formula, so a higher curation threshold
-    // would never be reached.
-    const basicDefault = Math.floor(Math.min(window * 0.8, window - reserve - 65_536))
-    let threshold = cfg.thresholdTokens > 0
-      ? cfg.thresholdTokens
-      : cfg.thresholdRatio > 0
-        ? Math.floor(window * cfg.thresholdRatio)
-        : basicDefault
-    threshold = Math.min(threshold, basicDefault, window - reserve - cfg.safetyMarginTokens)
-    if (threshold <= 0) throw new Error(`self-curation: no usable threshold for ${provider}/${model}`)
-    return { window, reserve, threshold, target: Math.floor(threshold * cfg.targetRatio) }
+  async runRoom(agent, header, policy, { manual, incomingTokens, signal }) {
+    const curation = this.curation
+    const session = agent.session
+    const sessionId = String(session.id)
+    const startedAt = Date.now()
+    const lang = this.roomLanguage(session)
+    const route = this.curationRoute(header)
+    const roomWindow = curation.testWindowTokens > 0 ? Math.min(policy.window, curation.testWindowTokens) : policy.window
+    const record = {
+      version: 2,
+      id: randomUUID(),
+      sessionId,
+      startedAt: new Date(startedAt).toISOString(),
+      trigger: manual ? 'manual' : 'pressure',
+      route,
+      lang,
+      policy: { ...policy, incomingTokens, ...(roomWindow === policy.window ? {} : { roomWindow }) },
+      rounds: [],
+      usage: {},
+    }
+    this.setProgress(sessionId, { round: 0, step: 0, phase: 'opening', startedAt, trigger: record.trigger })
+    let continuation = null
+    let noProgress = 0
+    let errorsInRow = 0
+    let outcome = 'gave-up'
+    try {
+      for (let round = 1; round <= curation.maxRounds; round += 1) {
+        signal.throwIfAborted()
+        const measurement = this.ctx.tokenMeter.measure(session, header)
+        const current = measurement.totalTokens + incomingTokens
+        if (round === 1) record.before = current
+        const roundPolicy = {
+          ...policy,
+          window: roomWindow,
+          incomingTokens,
+          target: manual ? Math.max(policy.target, current) : policy.target,
+        }
+        const snapshot = buildSnapshot(session, measurement, curation, { window: roomWindow, lang })
+        if (snapshot.segments.length === 0) {
+          // Everything is protected (system prompt and recent tail) or nothing is left.
+          outcome = round > 1 && current <= roundPolicy.target ? 'done' : 'nothing-curatable'
+          break
+        }
+        const view = buildView({
+          snapshot,
+          window: roomWindow,
+          extraTokens: INSTRUCTION_TOKENS + curation.maxOutputTokens + SAFETY_TOKENS,
+          minRoomTokens: Math.round(roomWindow * curation.minRoomRatio),
+          wantRoomTokens: Math.max(0, roomWindow - policy.threshold),
+          estimate: message => this.ctx.tokenMeter.estimateMessage(message),
+        })
+        this.setProgress(sessionId, { round, step: 0, phase: 'curating', folded: view.foldedInfo.length })
+        const result = await runRound({
+          ctx: this.ctx, session, header, snapshot, view, policy: roundPolicy, config: curation,
+          route, signal, round, continuation, manual,
+          onProgress: progress => this.setProgress(sessionId, { ...progress, phase: 'curating' }),
+        })
+        this.setProgress(sessionId, { round, phase: 'applying', marks: result.plan.marks.length })
+        const applied = await this.applyMarks(agent, snapshot, result.plan, route, signal)
+        addUsage(record.usage, result.usage)
+        const after = this.ctx.tokenMeter.measure(session, header).totalTokens + incomingTokens
+        record.rounds.push({
+          round,
+          before: current,
+          after,
+          window: result.window,
+          initialRoom: result.initialRoom,
+          folded: view.foldedInfo,
+          end: result.end,
+          ...(result.error === undefined ? {} : { error: result.error }),
+          committed: result.committed,
+          steps: result.steps,
+          restarts: result.restarts,
+          usage: result.usage,
+          applied: applied.applied,
+          failed: applied.failed,
+          transcript: result.transcript,
+        })
+        if (result.committed && after <= roundPolicy.target) {
+          outcome = 'done'
+          break
+        }
+        noProgress = applied.applied.length === 0 ? noProgress + 1 : 0
+        errorsInRow = result.end === 'error' ? errorsInRow + 1 : 0
+        if (result.end === 'no-room' && applied.applied.length === 0) {
+          outcome = 'no-room'
+          break
+        }
+        if (errorsInRow >= 2) {
+          outcome = 'error'
+          record.error = result.error
+          break
+        }
+        if (noProgress >= 2) break
+        continuation = {
+          reason: result.committed ? 'apply' : result.end,
+          applied: applied.applied.length,
+          failed: applied.failed.length,
+          before: current,
+        }
+      }
+    } catch (error) {
+      outcome = signal.aborted ? 'cancelled' : 'error'
+      record.error = errorText(error)
+    }
+    try {
+      record.after = this.ctx.tokenMeter.measure(session, header).totalTokens + incomingTokens
+    } catch {
+      record.after = undefined
+    }
+    record.outcome = outcome
+    record.durationMs = Date.now() - startedAt
+    try {
+      await this.records.save(record)
+    } catch (error) {
+      this.ctx.logger.warn(`self-curation: could not save the record: ${errorText(error)}`)
+    }
+    const summary = summarizeRecord(record)
+    this.ctx.logger.info(
+      `self-curation: ${outcome} in ${summary.rounds} rounds / ${summary.steps} steps, `
+      + `~${fmtTokens(record.before ?? 0)} -> ~${fmtTokens(record.after ?? 0)} tokens (session ${sessionId})`,
+    )
+    this.emitChange(sessionId)
+    return record
   }
 
   /**
-   * Run one curation session and apply its committed plan.
+   * Apply a round's marks, archiving each original first.
    * @param {any} agent - the agent.
-   * @param {any} header - latest durable request header.
-   * @param {any} measurement - pressure measurement at session start.
-   * @param {{ threshold: number, target: number }} policy - resolved policy.
+   * @param {import('./src/snapshot.js').Snapshot} snapshot - the round snapshot.
+   * @param {import('./src/plan.js').CurationPlan} plan - the round plan.
+   * @param {{ provider: string, model: string }} route - the room route.
    * @param {AbortSignal} signal - cancellation.
-   * @returns {Promise<any>} the last applied compaction result.
+   * @returns {Promise<{ applied: any[], failed: any[] }>} what was applied and what failed.
    */
-  async curate(agent, header, measurement, policy, signal) {
-    const session = agent.session
-    const startedAt = Date.now()
-    const route = this.curation.provider !== '' && this.curation.model !== ''
-      ? { provider: this.curation.provider, model: this.curation.model }
-      : { provider: header.config.provider, model: header.config.model }
-    const snapshot = buildSnapshot(session, measurement, this.curation)
-    if (snapshot.segments.length === 0) throw new Error('nothing curatable outside the protected head and tail')
-    this.ctx.logger.info(
-      `self-curation: session ${session.id} at ~${fmtTokens(measurement.totalTokens)} tokens `
-      + `(threshold ${fmtTokens(policy.threshold)}, target ${fmtTokens(policy.target)}), ${snapshot.segments.length} segments`,
-    )
-
-    const record = {
-      version: 1,
-      startedAt: new Date(startedAt).toISOString(),
-      sessionId: session.id,
-      route,
-      policy,
-      before: measurement.totalTokens,
-      index: renderIndex(snapshot),
-      protected: { headTokens: snapshot.headTokens, tailTokens: snapshot.tailTokens },
-    }
-    let dialogue
-    try {
-      dialogue = await runCurationDialogue({
-        ctx: this.ctx, session, header, snapshot, policy, config: this.curation, route, signal,
-      })
-    } catch (error) {
-      await this.writeLog({ ...record, outcome: error instanceof CurationRoomError ? 'no-room' : 'dialogue-failed', error: errorText(error), durationMs: Date.now() - startedAt })
-      throw error
-    }
-
+  async applyMarks(agent, snapshot, plan, route, signal) {
     const applied = []
     const failed = []
-    let last = null
-    // Apply from the tail backwards; each mark is one independent transaction.
-    for (const mark of [...dialogue.plan.marks].reverse()) {
-      signal.throwIfAborted()
-      this.pendingSummaries.set(agent, {
-        summary: [{ type: 'text', text: mark.replacement }],
-        provider: route.provider,
-        model: route.model,
-      })
+    const archive = this.archive
+    // From the tail backwards; each mark is one independent transaction.
+    for (const mark of [...plan.marks].reverse()) {
+      if (signal.aborted) break
+      const nodes = snapshot.nodes.slice(mark.startIdx, mark.endIdx + 1)
+      let archivePath
+      if (archive !== undefined) {
+        try {
+          archivePath = await archive.save({ session: agent.session, nodes, span: { low: mark.spanLow, high: mark.spanHigh }, lang: snapshot.lang })
+        } catch (error) {
+          this.ctx.logger.warn(`self-curation: could not archive seq ${mark.spanLow}-${mark.spanHigh}: ${errorText(error)}`)
+        }
+      }
+      const text = plan.replacementOf(mark, archivePath)
+      this.pendingSummaries.set(agent, { summary: [{ type: 'text', text }], provider: route.provider, model: route.model })
+      const entry = {
+        action: mark.action,
+        spanLow: mark.spanLow,
+        spanHigh: mark.spanHigh,
+        startSeq: mark.startSeq,
+        endSeq: mark.endSeq,
+        rangeTokens: mark.rangeTokens,
+        replacementTokens: mark.replacementTokens,
+        text: mark.text,
+        archive: archivePath,
+      }
       try {
-        last = await this.compactRegion(mark.startSeq, mark.endSeq, agent, signal)
-        applied.push(mark)
+        await this.compactRegion(mark.startSeq, mark.endSeq, agent, signal)
+        applied.push(entry)
       } catch (error) {
-        failed.push({ mark, error: errorText(error) })
-        this.ctx.logger.warn(`self-curation: could not apply seq ${mark.startSeq}-${mark.endSeq}: ${errorText(error)}`)
+        failed.push({ ...entry, error: errorText(error) })
+        this.ctx.logger.warn(`self-curation: could not apply seq ${mark.spanLow}-${mark.spanHigh}: ${errorText(error)}`)
       } finally {
         this.pendingSummaries.delete(agent)
       }
     }
-    const after = this.ctx.tokenMeter.measure(session, header).totalTokens
-    await this.writeLog({
-      ...record,
-      outcome: applied.length > 0 ? 'applied' : 'nothing-applied',
-      after,
-      steps: dialogue.steps,
-      restarts: dialogue.restarts,
-      usage: dialogue.usage,
-      marks: dialogue.plan.marks.map(({ startSeq, endSeq, spanLow, spanHigh, action, text, rangeTokens, replacementTokens }) => ({
-        startSeq, endSeq, spanLow, spanHigh, action, text, rangeTokens, replacementTokens,
-      })),
-      failed: failed.map(({ mark, error }) => ({ startSeq: mark.startSeq, endSeq: mark.endSeq, error })),
-      transcript: dialogue.transcript,
-      durationMs: Date.now() - startedAt,
-    })
-    this.ctx.logger.info(
-      `self-curation: applied ${applied.length}/${dialogue.plan.marks.length} marks in ${dialogue.steps} steps (${dialogue.restarts} restarts), `
-      + `~${fmtTokens(measurement.totalTokens)} -> ~${fmtTokens(after)} tokens`,
-    )
-    if (last === null) throw new Error('no curated range could be applied')
-    const scan = this.curatedScan.get(session)
-    if (scan === undefined) this.curatedScan.set(session, { scanned: 0, found: true })
-    else scan.found = true
-    if (after >= policy.threshold) this.failedAt.set(session, after)
-    return last
+    return { applied: applied.reverse(), failed }
   }
 
   /**
-   * Append one diagnostic line to `<logDir>/debug.log` when logging is configured.
-   * @param {string} line - the message.
+   * The live agent of a session, when it is loaded.
+   * @param {string} sessionId - the session id.
+   * @returns {any | undefined} the agent.
    */
-  debug(line) {
-    if (this.curation?.logDir === undefined || this.curation.logDir === '') return
-    mkdir(this.curation.logDir, { recursive: true })
-      .then(() => appendFile(join(this.curation.logDir, 'debug.log'), `${new Date().toISOString()} ${line}\n`))
-      .catch(() => {})
-  }
-
-  /**
-   * Write one curation record when logging is configured; never throws.
-   * @param {object} record - the record.
-   */
-  async writeLog(record) {
-    if (this.curation.logDir === '') return
+  liveAgent(sessionId) {
     try {
-      await mkdir(this.curation.logDir, { recursive: true })
-      const stamp = record.startedAt.replace(/[:.]/g, '-')
-      await writeFile(join(this.curation.logDir, `${stamp}-${record.sessionId}.json`), `${JSON.stringify(record, null, 2)}\n`)
+      return this.ctx.get('agents')?.get(sessionId)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * What the panel shows for one session, or globally without a session.
+   * @param {string | undefined} sessionId - the session id.
+   * @param {AbortSignal} [signal] - cancellation.
+   * @returns {Promise<any>} the overview.
+   */
+  async overview(sessionId, signal) {
+    const curation = this.curation
+    const base = { enabled: curation.enabled, config: { ...curation }, dataDir: this.dataDir }
+    if (sessionId === undefined) return { ...base, sessionId: null, recent: await this.records.recent(30) }
+    const settings = await this.records.session(sessionId)
+    const agent = this.liveAgent(sessionId)
+    const out = {
+      ...base,
+      sessionId,
+      paused: settings.paused,
+      requested: settings.requested,
+      live: agent !== undefined,
+      status: agent?.status ?? null,
+      busy: this.busySessions.has(sessionId),
+      progress: this.progress.get(sessionId) ?? null,
+      failedAt: this.failedAt.get(sessionId) ?? null,
+      route: null,
+      policy: null,
+      tokens: null,
+      history: await this.records.history(sessionId, 30),
+    }
+    const header = agent?.session?.requestHeader?.()
+    if (header !== undefined && header.config.provider !== '' && header.config.model !== '') {
+      out.route = { provider: header.config.provider, model: header.config.model }
+      try {
+        // A service can be briefly unavailable while the host recomposes; ask twice.
+        const policy = await this.policyFor(header, signal).catch(async () => {
+          await new Promise(resolve => setTimeout(resolve, 400))
+          return this.policyFor(header, signal)
+        })
+        const roomWindow = curation.testWindowTokens > 0 ? Math.min(policy.window, curation.testWindowTokens) : policy.window
+        out.policy = { ...policy, roomWindow }
+        out.tokens = this.ctx.tokenMeter.measure(agent.session, header).totalTokens
+      } catch (error) {
+        out.policyError = errorText(error)
+      }
+    }
+    return out
+  }
+
+  /**
+   * Execute one Remote request from the panel.
+   * @param {any} request - a validated request.
+   * @param {AbortSignal} [signal] - cancellation.
+   * @returns {Promise<any>} the result.
+   */
+  async handleRequest(request, signal) {
+    switch (request.action) {
+      case 'overview':
+        return this.overview(request.sessionId, signal)
+      case 'history':
+        return {
+          records: request.sessionId === undefined
+            ? await this.records.recent(request.limit ?? 50)
+            : await this.records.history(request.sessionId, request.limit ?? 50),
+        }
+      case 'record': {
+        const record = await this.records.get(request.sessionId, request.id)
+        if (record === undefined) throw new Error(`no record ${request.id}`)
+        return record
+      }
+      case 'session':
+        await this.records.updateSession(request.sessionId, { paused: request.paused })
+        this.emitChange(request.sessionId)
+        return this.overview(request.sessionId, signal)
+      case 'curate':
+        if (this.busySessions.has(request.sessionId) && request.cancel !== true) throw new Error('curation is already running in this session')
+        await this.records.updateSession(request.sessionId, { requested: request.cancel !== true })
+        this.emitChange(request.sessionId)
+        return this.overview(request.sessionId, signal)
+      case 'archive':
+        return this.readArchive(request.path)
+      default:
+        throw new Error('unknown request')
+    }
+  }
+
+  /**
+   * Read one archive file for the panel; only files under the archive directory.
+   * @param {string} path - the archive path from a record.
+   * @returns {Promise<{ path: string, text: string, bytes: number, truncated: boolean }>} the text.
+   */
+  async readArchive(path) {
+    const root = await realpath(join(this.dataDir, 'archive')).catch(() => undefined)
+    const real = await realpath(path).catch(() => undefined)
+    if (root === undefined || real === undefined || !real.startsWith(root + sep) || !real.endsWith('.md')) {
+      throw new Error('not an archive file of this plugin')
+    }
+    const info = await stat(real)
+    const text = await readFile(real, 'utf8')
+    return { path: real, bytes: info.size, truncated: text.length > ARCHIVE_READ_LIMIT, text: text.slice(0, ARCHIVE_READ_LIMIT) }
+  }
+
+  /**
+   * The `/curate` command.
+   * @param {{ agent: any, rawInput: string }} invocation - the command invocation.
+   * @returns {Promise<{ kind: 'success' | 'error', text: string }>} the reply.
+   */
+  async runCommand({ agent, rawInput }) {
+    const session = agent.session
+    const sessionId = String(session.id)
+    const t = COMMAND_TEXT[this.roomLanguage(session)]
+    const verb = rawInput.trim().toLowerCase() || 'now'
+    try {
+      switch (verb) {
+        case 'now':
+          if (!this.curation.enabled) return { kind: 'error', text: t.disabled }
+          if (this.busySessions.has(sessionId)) return { kind: 'error', text: t.busy }
+          await this.records.updateSession(sessionId, { requested: true })
+          this.emitChange(sessionId)
+          return { kind: 'success', text: agent.status === 'running' ? t.queuedRunning : t.queuedIdle }
+        case 'pause':
+          await this.records.updateSession(sessionId, { paused: true })
+          this.emitChange(sessionId)
+          return { kind: 'success', text: t.paused }
+        case 'resume':
+          await this.records.updateSession(sessionId, { paused: false })
+          this.emitChange(sessionId)
+          return { kind: 'success', text: t.resumed }
+        case 'cancel':
+          await this.records.updateSession(sessionId, { requested: false })
+          this.emitChange(sessionId)
+          return { kind: 'success', text: t.cancelled }
+        case 'status': {
+          const overview = await this.overview(sessionId)
+          return {
+            kind: 'success',
+            text: t.status({
+              enabled: overview.enabled,
+              paused: overview.paused,
+              requested: overview.requested,
+              tokens: overview.tokens === null ? '?' : fmtTokens(overview.tokens),
+              threshold: overview.policy === null ? '?' : fmtTokens(overview.policy.threshold),
+              window: overview.policy === null ? '?' : fmtTokens(overview.policy.window),
+              last: t.last(overview.history[0]),
+            }),
+          }
+        }
+        default:
+          return { kind: 'error', text: t.usage }
+      }
     } catch (error) {
-      this.ctx.logger.warn(`self-curation: log write failed: ${errorText(error)}`)
+      return { kind: 'error', text: errorText(error) }
     }
   }
 }

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Self-curation",
+    "description": "When the context fills up, the conversation's own model curates it by relevance in a closed room before the task continues: it keeps what matters verbatim, summarizes or omits the rest, and archives every original as a file it can read back. The room keeps the prompt cache, applies unfinished work and asks the model to continue until it returns done. A side panel in each conversation shows usage, live progress and every curation; the Configure page edits all settings without a restart. /curate queues a curation, pauses or resumes it."
+  }
+}

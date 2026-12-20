@@ -1,47 +1,79 @@
 {
   "name": "@kirkchinese/dsh-self-curation",
-  "version": "0.3.0",
-  "private": true,
-  "description": "Self-curated context compaction for DeepSeek Harness: at the pressure threshold the model curates its own context by relevance (keep verbatim by reference, summarize, or omit); originals stay in the session log and can be recalled.",
+  "version": "0.4.0",
+  "description": "Self-curated context compaction for DeepSeek Harness: when the context fills up, the conversation's own model curates it by relevance in a closed room (keep verbatim, summarize, or omit), with originals archived for read-back, a live side panel and a settings page.",
   "keywords": [
     "deepseek-harness",
     "dsh",
     "dsh-plugin",
     "cordis",
     "context-management",
-    "compaction"
+    "compaction",
+    "long-context"
   ],
   "license": "MIT",
   "author": "kirkchinese",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kirkchinese/dsh-self-curation.git"
+  },
+  "homepage": "https://github.com/kirkchinese/dsh-self-curation#readme",
   "type": "module",
+  "icon": "icon.svg",
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.2.2-rc.3 <0.2.3-0"
+    "dsh": ">=0.3.0-rc.4 <0.4.0-0"
   },
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
-    "./package.json": "./package.json",
-    "./cordis.patch.yml": "./cordis.patch.yml"
+    "./typert": "./typert.host.js",
+    "./client": "./client/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
     "LICENSE",
     "README.md",
+    "README.zh.md",
     "cordis.patch.yml",
     "index.js",
-    "src/*.js"
+    "typert.host.js",
+    "src/*.js",
+    "client/*.js",
+    "locale/*.json",
+    "icon.svg"
   ],
-  "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.1.0 <5",
-    "@deepseek-ai/schemastery": ">=3.19.0 <4",
-    "@deepseek-ai/dsh-compaction": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-compaction-basic": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.2.3-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.2.3-0"
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "link-dsh": "sh scripts/link-dsh.sh"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
     }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.1.0 <5",
+    "@deepseek-ai/schemastery": ">=3.19.0 <4",
+    "@deepseek-ai/dsh-compaction": ">=0.3.0-rc.4 <0.4.0-0",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.3.0-rc.4 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4 <0.4.0-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.4 <0.4.0-0",
+    "zod": "^4.1.12"
   }
 }

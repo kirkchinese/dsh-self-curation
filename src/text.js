@@ -1,6 +1,6 @@
 /**
- * Small text helpers shared by the index, the scratch-paper preview, the
- * curation transcript log, and the recall tool.
+ * Small text helpers shared by the snapshot, the room protocol, the archive,
+ * and the records.
  * @module text
  */
 
@@ -36,6 +36,36 @@ export function fmtTokens(tokens) {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M`
   if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`
   return String(Math.round(tokens))
+}
+
+/**
+ * Format a token count the way the `[METER | ctx=…]` runtime line does:
+ * 1.2M, 12M, 712k, 12.3k, 950.
+ * @param {number} tokens - non-negative token count.
+ * @returns {string} the formatted count.
+ */
+export function fmtCompact(tokens) {
+  if (!Number.isFinite(tokens) || tokens < 0) return '0'
+  const rounded = Math.round(tokens)
+  if (rounded >= 1e6) {
+    const millions = rounded / 1e6
+    return `${millions >= 10 ? Math.round(millions) : Number(millions.toFixed(1))}M`
+  }
+  if (rounded >= 1e3) {
+    const thousands = rounded / 1e3
+    return `${thousands >= 100 ? Math.round(thousands) : Number(thousands.toFixed(1))}k`
+  }
+  return String(rounded)
+}
+
+/**
+ * Conservative token estimate for text the plugin itself adds: one token per
+ * UTF-16 code unit, which over-counts English and roughly matches CJK.
+ * @param {string} text - any text.
+ * @returns {number} estimated tokens.
+ */
+export function textTokens(text) {
+  return text.length
 }
 
 /**
@@ -88,4 +118,19 @@ export function checkpointBody(text) {
   if (open === -1) return text
   const close = text.lastIndexOf('</compacted-summary>')
   return text.slice(open + '<compacted-summary>'.length, close === -1 ? undefined : close).trim()
+}
+
+/**
+ * Whether a text is mostly CJK, used to pick the room language automatically.
+ * @param {string} text - any text.
+ * @returns {boolean} true when CJK characters dominate the letters.
+ */
+export function looksCjk(text) {
+  // Paths, URLs, identifiers and code say nothing about the language a person writes in.
+  const sample = text.slice(-4000)
+    .replace(/```[\s\S]*?```|`[^`]*`/g, ' ')
+    .replace(/\S*[/\\.:_]\S*/g, ' ')
+  const cjk = (sample.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) ?? []).length
+  const latin = (sample.match(/[A-Za-z]/g) ?? []).length
+  return cjk >= 8 || (cjk > 0 && cjk * 3 >= latin)
 }
