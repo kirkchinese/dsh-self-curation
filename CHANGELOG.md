@@ -5,8 +5,8 @@
 The first public version.
 
 - Notes you edited in the panel are kept as a checkpoint of their own, marked “(edited)”, when a queued curation is cancelled or its conditions are not met. Until now only the model's version stayed.
-- The README says more exactly what is kept, undone, deleted and measured, describes DSH 0.4's compaction as it is now, and has pictures.
-- The setting that turns curation off everywhere says that this includes curating by hand.
+- New README with illustrations and more precise explanations of what is kept, undone, deleted and measured, including how DSH 0.4 compacts.
+- The setting that turns curation off for all conversations now says that this includes curating by hand.
 
 ## 1.0.0-rc.3 (2026-12-28)
 
