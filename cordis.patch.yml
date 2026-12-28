@@ -1,14 +1,7 @@
-# Self-curated context compaction: a host-level group, so no agent preset changes.
-# The group isolates `compaction` so this engine never collides with the compaction
-# service of the host or of any preset; those keep handling overflow and /compact.
+# Self-curated context: one host-level row, so no agent preset changes. DSH's own
+# compaction stays in place for overflow recovery and /compact.
 - insert:
-    - id: self-curation
-      name: cordis:group
-      group: true
-      isolate:
-        compaction: true
+    - id: self-curation-engine
+      name: '@kirkchinese/dsh-self-curation'
       config:
-        - id: self-curation-engine
-          name: '@kirkchinese/dsh-self-curation'
-          config:
-            curation: {}
+        curation: {}

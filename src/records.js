@@ -1,71 +1,124 @@
 /**
- * Plugin-owned persistent state under one data directory: one JSON record per
- * room (rounds, marks, the room dialogue, usage), and per-session settings
- * (curation paused, curation requested). Everything is plain files written
- * atomically with owner-only permissions.
+ * What the plugin remembers about a session, in one private directory per
+ * session: `state.json` (what was chosen for it, a queued request, a hold) and one JSON
+ * record per curation (rounds, marks, the room dialogue, usage). Plain files,
+ * written atomically, readable only by their owner.
  * @module records
  */
 
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { mkdir, readdir, readFile, rm, rmdir } from 'node:fs/promises'
+import { join, sep } from 'node:path'
+import { writePrivate } from './archive.js'
+
+const STATE_FILE = 'state.json'
+export const RECORD_NAME = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\.json$/
 
 /**
  * Directory-safe name for a session id.
  * @param {string} sessionId - session id.
  * @returns {string} a safe directory name.
  */
-function sessionDir(sessionId) {
+export function sessionDirName(sessionId) {
   const safe = String(sessionId).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80)
   return `${safe}-${createHash('sha256').update(String(sessionId)).digest('hex').slice(0, 8)}`
 }
 
-/**
- * Write a file atomically with owner-only permissions.
- * @param {string} path - target file.
- * @param {string} text - contents.
- */
-async function writeAtomic(path, text) {
-  const temp = `${path}.${randomUUID().slice(0, 8)}.tmp`
-  await writeFile(temp, text, { mode: 0o600 })
-  await rename(temp, path)
+/** @param {string} name - a file name. @returns {boolean} whether it is a curation record. */
+const isRecordFile = name => name.endsWith('.json') && name !== STATE_FILE
+
+/** File name of a record; names sort by start time. */
+const recordFile = record => `${String(record.startedAt).replace(/[:.]/g, '-')}-${record.id}.json`
+
+/** Keep seqs, outcomes and restoration data, but no prose from the conversation or model. */
+export function redact(record, cleared = record.cleared ?? Date.now()) {
+  delete record.note
+  delete record.notes
+  delete record.error
+  for (const round of record.rounds ?? []) {
+    delete round.transcript
+    delete round.error
+    for (const mark of [...round.applied ?? [], ...round.failed ?? []]) {
+      delete mark.text
+      delete mark.facts
+      delete mark.error
+      if (mark.origin) delete mark.origin.opening
+    }
+  }
+  // At the head of the file, where the storage scan sees it.
+  return { cleared, ...record, cleared }
 }
 
 /**
- * The summary of a record shown in history lists.
+ * The summary of a record shown in lists.
  * @param {any} record - a full record.
  * @returns {any} the summary.
  */
 export function summarizeRecord(record) {
-  const marks = (record.rounds ?? []).flatMap(round => round.applied ?? [])
+  const rounds = record.rounds ?? []
+  const marks = rounds.flatMap(round => round.applied ?? [])
   return {
     id: record.id,
     sessionId: record.sessionId,
+    commandId: record.commandId,
     startedAt: record.startedAt,
     durationMs: record.durationMs,
     trigger: record.trigger,
+    note: record.note,
+    notes: record.notes,
     outcome: record.outcome,
     before: record.before,
     after: record.after,
-    rounds: (record.rounds ?? []).length,
-    steps: (record.rounds ?? []).reduce((total, round) => total + (round.steps ?? 0), 0),
-    summarized: marks.filter(mark => mark.action === 'summarize').length,
+    rounds: rounds.length,
+    steps: rounds.reduce((total, round) => total + (round.steps ?? 0), 0),
+    summarized: marks.filter(mark => mark.action !== 'drop').length,
     dropped: marks.filter(mark => mark.action === 'drop').length,
-    folded: (record.rounds ?? []).some(round => (round.folded ?? []).length > 0),
+    failed: rounds.reduce((total, round) => total + (round.failed ?? []).length, 0),
+    folded: rounds.some(round => (round.folded ?? []).length > 0),
     usage: record.usage,
     route: record.route,
     error: record.error,
+    undone: record.undone,
+    restored: marks.filter(mark => mark.restored !== undefined).length,
+    cleared: record.cleared,
   }
 }
 
-/** Records and per-session settings under one directory. */
+/**
+ * @typedef {object} SessionState
+ * @property {boolean | null} automatic - whether a person wants it curated without being asked; null leaves that to the plugin setting.
+ * @property {boolean} requested - a person or the model asked for a curation that has not run yet.
+ * @property {{ when: 'now' | 'turn_end', turn: number | null, notes: string, checkpoint?: boolean, point?: number } | null} modelRequest - only for a queued model request.
+ * @property {number | null} lastSize - after curation, for the model request cooldown even below the automatic threshold.
+ * @property {number} [heldAt] - event count when the hold began, to notice a later external compaction.
+ * @property {string} note - what they asked for, in their words; empty without a request.
+ * @property {number | null} holdUntil - no automatic curation until the context reaches this size.
+ * @property {number | null} holdFor - the threshold at that time; a lower one ends the wait.
+ * @property {{ commandId: string, startedAt: string } | null} running - a curation that had started and not ended.
+ */
+
+/** @type {Readonly<SessionState>} */
+const DEFAULT_STATE = Object.freeze({ automatic: null, requested: false, note: '', modelRequest: null, lastSize: null, holdUntil: null, holdFor: null, running: null })
+
+/** Records and per-session state under one directory. */
 export class RecordStore {
-  /** @param {string} dir - data directory. */
-  constructor(dir) {
+  /**
+   * @param {string} dir - data directory.
+   * @param {import('./storage.js').StorageKeeper} [storage] - keeps the directory within its limit.
+   */
+  constructor(dir, storage) {
     this.dir = dir
-    /** @type {Map<string, { paused?: boolean, requested?: boolean }> | undefined} */
-    this.sessions = undefined
-    this.writing = Promise.resolve()
+    this.storage = storage
+    /** @type {Map<string, Promise<SessionState>>} */
+    this.states = new Map()
+    /** turn/start is synchronous, before the first tool capture; only a loaded choice can be used there. */
+    this.choices = new Map()
+    /** Writes of one session run one after another. @type {Map<string, Promise<void>>} */
+    this.writing = new Map()
+    /** Whether the plugin is gone, so that nothing is written any more. */
+    this.closed = false
+    /** Summaries by file path; a record file changes only through {@link save}. @type {Map<string, any>} */
+    this.summaries = new Map()
   }
 
   /** @returns {string} the records root. */
@@ -74,15 +127,52 @@ export class RecordStore {
   }
 
   /**
-   * Save one room record.
+   * @param {string} sessionId - session id.
+   * @returns {string} the directory that holds everything about one session.
+   */
+  sessionDir(sessionId) {
+    return join(this.recordsDir, sessionDirName(sessionId))
+  }
+
+  /**
+   * Save one curation record; saving it again replaces it. When space is
+   * short, its room dialogue is left out.
    * @param {any} record - the record; `id`, `sessionId` and `startedAt` are required.
    * @returns {Promise<void>}
    */
   async save(record) {
-    const dir = join(this.recordsDir, sessionDir(record.sessionId))
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    const stamp = String(record.startedAt).replace(/[:.]/g, '-')
-    await writeAtomic(join(dir, `${stamp}-${record.id}.json`), `${JSON.stringify(record, null, 2)}\n`)
+    const write = async () => {
+      if (this.storage?.gone.has(record.sessionId)) return
+      const dir = this.sessionDir(record.sessionId)
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      const path = join(dir, recordFile(record))
+      // A different host may have cleared the copy a restore is working on.
+      const cleared = await readFile(path, 'utf8').then(text => JSON.parse(text).cleared, error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      const stored = cleared == null ? await this.storage?.fitRecord(record, path) ?? record : redact(structuredClone(record), cleared)
+      await writePrivate(path, `${JSON.stringify(stored, null, 2)}\n`)
+      this.storage?.invalidate()
+      this.summaries.set(path, summarizeRecord(stored))
+    }
+    return this.storage ? this.storage.enqueue(write) : write()
+  }
+
+  /**
+   * Summary of one record file.
+   * @param {string} path - the file.
+   * @returns {Promise<any | undefined>} the summary, or undefined for a damaged file.
+   */
+  async summaryOf(path) {
+    const known = this.summaries.get(path)
+    if (known !== undefined) return known
+    try {
+      const summary = summarizeRecord(JSON.parse(await readFile(path, 'utf8')))
+      this.summaries.set(path, summary)
+      return summary
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -92,22 +182,10 @@ export class RecordStore {
    * @returns {Promise<any[]>} summaries.
    */
   async history(sessionId, limit = 50) {
-    const dir = join(this.recordsDir, sessionDir(sessionId))
-    let names
-    try {
-      names = (await readdir(dir)).filter(name => name.endsWith('.json')).sort().reverse().slice(0, limit)
-    } catch {
-      return []
-    }
-    const out = []
-    for (const name of names) {
-      try {
-        out.push(summarizeRecord(JSON.parse(await readFile(join(dir, name), 'utf8'))))
-      } catch {
-        // a damaged record is skipped
-      }
-    }
-    return out
+    const dir = this.sessionDir(sessionId)
+    const names = (await readdir(dir).catch(() => [])).filter(isRecordFile).sort().reverse().slice(0, limit)
+    const out = await Promise.all(names.map(name => this.summaryOf(join(dir, name))))
+    return out.filter(summary => summary !== undefined)
   }
 
   /**
@@ -116,32 +194,15 @@ export class RecordStore {
    * @returns {Promise<any[]>} summaries.
    */
   async recent(limit = 50) {
-    let dirs
-    try {
-      dirs = await readdir(this.recordsDir)
-    } catch {
-      return []
-    }
-    const entries = []
-    for (const dir of dirs) {
-      let names
-      try {
-        names = await readdir(join(this.recordsDir, dir))
-      } catch {
-        continue
-      }
-      for (const name of names) if (name.endsWith('.json')) entries.push({ dir, name })
-    }
-    entries.sort((a, b) => (a.name < b.name ? 1 : -1))
-    const out = []
-    for (const entry of entries.slice(0, limit)) {
-      try {
-        out.push(summarizeRecord(JSON.parse(await readFile(join(this.recordsDir, entry.dir, entry.name), 'utf8'))))
-      } catch {
-        // skipped
+    const files = []
+    for (const dir of await readdir(this.recordsDir).catch(() => [])) {
+      for (const name of await readdir(join(this.recordsDir, dir)).catch(() => [])) {
+        if (isRecordFile(name)) files.push({ name, path: join(this.recordsDir, dir, name) })
       }
     }
-    return out
+    files.sort((a, b) => (a.name < b.name ? 1 : -1))
+    const out = await Promise.all(files.slice(0, limit).map(file => this.summaryOf(file.path)))
+    return out.filter(summary => summary !== undefined)
   }
 
   /**
@@ -151,56 +212,72 @@ export class RecordStore {
    * @returns {Promise<any | undefined>} the record.
    */
   async get(sessionId, id) {
-    const dir = join(this.recordsDir, sessionDir(sessionId))
-    let names
-    try {
-      names = await readdir(dir)
-    } catch {
-      return undefined
-    }
-    const name = names.find(entry => entry.endsWith(`-${id}.json`))
-    if (name === undefined) return undefined
-    return JSON.parse(await readFile(join(dir, name), 'utf8'))
-  }
-
-  /** @returns {Promise<Map<string, { paused?: boolean, requested?: boolean }>>} per-session settings. */
-  async loadSessions() {
-    if (this.sessions !== undefined) return this.sessions
-    try {
-      this.sessions = new Map(Object.entries(JSON.parse(await readFile(join(this.dir, 'sessions.json'), 'utf8'))))
-    } catch {
-      this.sessions = new Map()
-    }
-    return this.sessions
+    const dir = this.sessionDir(sessionId)
+    const name = (await readdir(dir).catch(() => [])).find(entry => entry.endsWith(`-${id}.json`))
+    return name === undefined ? undefined : JSON.parse(await readFile(join(dir, name), 'utf8'))
   }
 
   /**
-   * Settings of one session.
+   * What the plugin remembers about a session.
    * @param {string} sessionId - session id.
-   * @returns {Promise<{ paused: boolean, requested: boolean }>} the settings.
+   * @returns {Promise<SessionState>} the state; defaults when nothing is stored.
    */
-  async session(sessionId) {
-    const entry = (await this.loadSessions()).get(sessionId) ?? {}
-    return { paused: entry.paused === true, requested: entry.requested === true }
+  state(sessionId) {
+    const known = this.states.get(sessionId)
+    if (known !== undefined) return known
+    const loading = readFile(join(this.sessionDir(sessionId), STATE_FILE), 'utf8')
+      .then(text => ({ ...DEFAULT_STATE, ...JSON.parse(text) }))
+      .then(state => (typeof state.automatic === 'boolean' ? state : { ...state, automatic: null }))
+      .catch(() => DEFAULT_STATE)
+    loading.then(state => this.choices.set(sessionId, state.automatic))
+    this.states.set(sessionId, loading)
+    return loading
   }
 
   /**
-   * Change settings of one session and persist them.
+   * Change what the plugin remembers about a session and store it.
    * @param {string} sessionId - session id.
-   * @param {{ paused?: boolean, requested?: boolean }} patch - fields to change.
-   * @returns {Promise<{ paused: boolean, requested: boolean }>} the new settings.
+   * @param {Partial<SessionState> | ((state: SessionState) => Partial<SessionState>)} patch - fields to change, or what gives them for the present state.
+   * @returns {Promise<SessionState>} the new state.
    */
-  async updateSession(sessionId, patch) {
-    const sessions = await this.loadSessions()
-    const next = { ...sessions.get(sessionId), ...patch }
-    if (!next.paused && !next.requested) sessions.delete(sessionId)
-    else sessions.set(sessionId, next)
-    const text = `${JSON.stringify(Object.fromEntries(sessions), null, 2)}\n`
-    this.writing = this.writing.then(async () => {
-      await mkdir(this.dir, { recursive: true, mode: 0o700 })
-      await writeAtomic(join(this.dir, 'sessions.json'), text)
-    }).catch(() => {})
-    await this.writing
-    return { paused: next.paused === true, requested: next.requested === true }
+  async update(sessionId, patch) {
+    if (this.storage?.gone.has(sessionId)) return DEFAULT_STATE
+    const change = this.state(sessionId).then(state => ({ ...state, ...(typeof patch === 'function' ? patch(state) : patch) }))
+    this.states.set(sessionId, change)
+    const next = await change
+    this.choices.set(sessionId, next.automatic)
+    const kept = Object.fromEntries(Object.entries(next).filter(([key, value]) => value !== DEFAULT_STATE[key]))
+    const dir = this.sessionDir(sessionId)
+    const path = join(dir, STATE_FILE)
+    const writing = (this.writing.get(sessionId) ?? Promise.resolve()).then(async () => {
+      if (this.closed || this.storage?.gone.has(sessionId)) return
+      if (Object.keys(kept).length === 0) return rm(path, { force: true })
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await this.storage?.track(sessionId)
+      if (this.closed) return
+      return writePrivate(path, `${JSON.stringify(kept, null, 2)}\n`)
+    })
+    this.writing.set(sessionId, writing.catch(() => undefined))
+    await writing
+    return next
+  }
+
+  /**
+   * Remove everything about a session.
+   * @param {string} sessionId - session id.
+   */
+  async forget(sessionId) {
+    const dir = this.sessionDir(sessionId)
+    await this.writing.get(sessionId)
+    this.states.delete(sessionId)
+    this.choices.delete(sessionId)
+    this.writing.delete(sessionId)
+    for (const path of this.summaries.keys()) if (path.startsWith(dir + sep)) this.summaries.delete(path)
+    for (const name of await readdir(dir).catch(() => [])) {
+      if (name === STATE_FILE || name === '.session' || (this.storage ? RECORD_NAME.test(name) : isRecordFile(name))) {
+        await rm(join(dir, name), { force: true })
+      }
+    }
+    await rmdir(dir).catch(() => {}) // A directory containing unrelated files stays.
   }
 }

@@ -11,10 +11,12 @@ import {
   toolPairingBalancedBefore,
 } from '@deepseek-ai/dsh-compaction'
 import { blocksText, checkpointBody, fmtTokens, oneLine, toolCallsOf } from './text.js'
+import { activity, factsFor, originalRange, pointEntry, stamp } from './history.js'
+import { appendOutline, factLine, toolSummary } from './outline.js'
 
 const LABELS = {
-  zh: { user: '用户', summary: '既有摘要', assistant: '助手', tools: '工具', injected: '系统注入', nodes: '个节点', protected: '受保护' },
-  en: { user: 'user', summary: 'summary', assistant: 'assistant', tools: 'tools', injected: 'injected', nodes: 'nodes', protected: 'protected' },
+  zh: { user: '用户', summary: '既有摘要', assistant: '助手', tools: '工具', injected: '系统注入', nodes: '个节点', protected: '受保护', returns: tokens => `（其中 ${tokens} 清掉后会自动补回，不省空间）`, back: '会自动补回' },
+  en: { user: 'user', summary: 'summary', assistant: 'assistant', tools: 'tools', injected: 'injected', nodes: 'nodes', protected: 'protected', returns: tokens => ` (${tokens} of it comes back by itself when cut, which saves nothing)`, back: 'comes back by itself' },
 }
 
 /**
@@ -45,22 +47,36 @@ function classify(event, message) {
 }
 
 /**
+ * What DSH shows the model on its own account and shows again as soon as the
+ * context no longer holds it: the project instructions, the list of skills and
+ * the facts about the environment. Only the latest of each counts.
+ * @param {any} message - a derived model message, or null.
+ * @returns {string | undefined} which of these it is.
+ */
+function standingContext(message) {
+  const { kind, baseline } = message?.source ?? {}
+  if (kind === 'cc-memory' && message.source.role === 'baseline') return kind
+  return kind === 'skill-catalog' || kind === 'runtime-context' || (kind === 'agent-instructions' && baseline === true) ? kind : undefined
+}
+
+/**
  * Build the snapshot for one round.
  * @param {any} session - the agent-owned Session.
- * @param {any} measurement - `ctx.tokenMeter.measure(session, header)` at round start.
+ * @param {import('./price.js').Size} size - the size of its context at round start.
  * @param {{ protectTailTokens: number, segmentTokens: number }} config - resolved curation config.
  * @param {{ window: number, lang?: 'zh'|'en' }} options - context window and label language.
  * @returns {Snapshot} the snapshot.
  */
-export function buildSnapshot(session, measurement, config, options) {
+export function buildSnapshot(session, size, config, options) {
   const lang = options.lang === 'en' ? 'en' : 'zh'
   const surface = session.surface.nodes
-  const priced = measurement.nodes
+  const priced = size.nodes
   if (surface.length !== priced.length || surface.some((seq, index) => seq !== priced[index]?.seq)) {
     throw new Error('self-curation: token-meter surface does not match the session surface')
   }
 
   const toolNames = new Map()
+  const { boundary, openStart, pruned } = activity(session)
   const nodes = priced.map((node, index) => {
     const event = session.eventAt(node.seq)
     const message = event === undefined ? null : session.deriveEventMessage(event)
@@ -68,8 +84,17 @@ export function buildSnapshot(session, measurement, config, options) {
     if (kind === 'assistant') {
       for (const call of toolCallsOf(message.content)) toolNames.set(call.id, call.name)
     }
-    return { index, seq: node.seq, tokens: node.tokens, kind, event, message, toolName: undefined }
+    const source = kind === 'checkpoint' || pruned.has(node.seq) ? originalRange(session, [node]) : []
+    const span = source.length ? { low: source[0].seq, high: source.at(-1).seq } : originalSpan(session, { seq: node.seq, kind, event, message })
+    const originalTokens = source.reduce((sum, item) => sum + size.estimate(item.message), 0)
+    return { index, seq: node.seq, span, tokens: node.tokens, originalTokens, returns: false, kind, event, message, toolName: undefined, locked: false, earlier: node.seq <= boundary }
   })
+  const standing = new Set()
+  for (const node of nodes.toReversed()) {
+    const kind = standingContext(node.message)
+    node.returns = kind !== undefined && !standing.has(kind)
+    standing.add(kind)
+  }
   for (const node of nodes) {
     if (node.kind === 'tool') node.toolName = toolNames.get(node.message.toolCallId) ?? 'tool'
   }
@@ -79,6 +104,15 @@ export function buildSnapshot(session, measurement, config, options) {
   // huge tool result even when it is the newest thing in the context.
   const bigNodeTokens = Math.max(config.protectTailTokens, Math.round(options.window * 0.05))
   const protectedFromIdx = protectedTailStart(session, nodes, firstIdx, config.protectTailTokens, bigNodeTokens)
+  const newest = nodes.findLast(node => node.kind === 'user')
+  const lastAnswer = nodes.findLast(node => node.kind === 'assistant')
+  const unread = openStart !== undefined && lastAnswer?.seq > openStart && toolCallsOf(lastAnswer.message.content).length
+    ? nodes.slice(lastAnswer.index).filter(node => node === lastAnswer || node.kind === 'tool') : []
+  const protectCalls = !unread.some(node => node.tokens >= bigNodeTokens)
+  for (const node of nodes) {
+    node.locked = node.kind === 'system' || node.index >= protectedFromIdx ||
+      (node === newest && node.tokens < bigNodeTokens) || (protectCalls && unread.includes(node))
+  }
 
   // Segments over the curatable span: a new segment starts at a balanced edge
   // before a real user message or an earlier checkpoint, or once the running
@@ -87,11 +121,16 @@ export function buildSnapshot(session, measurement, config, options) {
   let current = null
   for (let index = firstIdx; index < protectedFromIdx; index += 1) {
     const node = nodes[index]
+    if (node.locked) {
+      if (current) segments.push(current)
+      current = null
+      continue
+    }
     const balanced = current === null || toolPairingBalancedBefore(session, node.seq)
     const opensTurn = node.kind === 'user' || node.kind === 'checkpoint'
-    if (current === null || (balanced && (opensTurn || current.tokens >= config.segmentTokens))) {
+    if (current === null || (balanced && (opensTurn || current.tokens >= config.segmentTokens || nodes[index - 1].kind === 'checkpoint' || node.earlier !== current.earlier))) {
       if (current !== null) segments.push(current)
-      current = { id: `S${segments.length + 1}`, startIdx: index, endIdx: index, tokens: 0 }
+      current = { id: `S${segments.length + 1}`, startIdx: index, endIdx: index, tokens: 0, earlier: node.earlier }
     }
     current.endIdx = index
     current.tokens += node.tokens
@@ -101,27 +140,28 @@ export function buildSnapshot(session, measurement, config, options) {
     const members = nodes.slice(segment.startIdx, segment.endIdx + 1)
     segment.startSeq = nodes[segment.startIdx].seq
     segment.endSeq = nodes[segment.endIdx].seq
-    segment.span = originalSpan(session, members)
-    segment.label = describeNodes(members, lang)
+    segment.span = spanOver(members)
+    segment.label = describeNodes(session, members, lang)
   }
 
-  const indexOfSeq = new Map(nodes.map(node => [Number(node.seq), node.index]))
   const segmentById = new Map(segments.map(segment => [segment.id, segment]))
   const sum = (from, to) => nodes.slice(from, to).reduce((total, node) => total + node.tokens, 0)
+  const curatable = nodes.filter(node => !node.locked && !node.returns)
 
   return {
     lang,
+    session,
+    boundary,
     nodes,
     segments,
     segmentById,
-    indexOfSeq,
     firstIdx,
     protectedFromIdx,
     bigNodeTokens,
-    totalTokens: measurement.totalTokens,
-    surfaceTokens: measurement.surfaceTokens,
+    totalTokens: size.totalTokens,
+    estimate: size.estimate,
     headTokens: sum(0, firstIdx),
-    curatableTokens: sum(firstIdx, protectedFromIdx),
+    curatableTokens: curatable.reduce((total, node) => total + node.tokens, 0),
     tailTokens: sum(protectedFromIdx, nodes.length),
     replayMessages: nodes.map(node => node.message).filter(message => message !== null),
   }
@@ -139,6 +179,7 @@ export function buildSnapshot(session, measurement, config, options) {
  * @returns {number} the first protected index (nodes.length when nothing is protected).
  */
 function protectedTailStart(session, nodes, firstIdx, protectTokens, bigNodeTokens) {
+  if (protectTokens <= 0) return nodes.length
   let start = nodes.length
   let tokens = 0
   for (let index = nodes.length - 1; index >= firstIdx; index -= 1) {
@@ -161,36 +202,49 @@ function protectedTailStart(session, nodes, firstIdx, protectTokens, bigNodeToke
 
 /**
  * One-line description of a run of nodes: who spoke, what tools ran.
+ * @param {any} session - source of the original messages.
  * @param {any[]} nodes - consecutive snapshot nodes.
  * @param {'zh'|'en'} lang - label language.
  * @returns {string} the description.
  */
-function describeNodes(nodes, lang) {
+function describeNodes(session, nodes, lang) {
   const label = LABELS[lang]
   const quote = (text) => (lang === 'zh' ? `「${text}」` : `"${text}"`)
-  const parts = []
+  const original = originalRange(session, nodes)
+  const from = stamp(session.eventAt(original[0]?.seq ?? nodes[0].seq)?.time)
+  const to = stamp(session.eventAt(original.at(-1)?.seq ?? nodes.at(-1).seq)?.time)
+  const time = from === to ? from : `${from}–${from.slice(0, 5) === to.slice(0, 5) ? to.slice(6) : to}`
+  const parts = [time, factLine(factsFor(session, original), lang)].filter(Boolean)
   const user = nodes.find(node => node.kind === 'user')
   if (user !== undefined) parts.push(`${label.user}：${quote(oneLine(blocksText(user.message.content), 90))}`)
   const checkpoint = nodes.find(node => node.kind === 'checkpoint')
   if (checkpoint !== undefined) {
-    parts.push(`${label.summary}：${quote(oneLine(checkpointBody(blocksText(checkpoint.message.content)), 70))}`)
+    const cost = fmtTokens(checkpoint.originalTokens)
+    const body = checkpointBody(blocksText(checkpoint.message.content))
+    const notes = /^(?:【整理要点 · |\[Curation notes · )/.test(body) ? (lang === 'en' ? ' · Previous curation notes' : ' · 上次的整理要点') : ''
+    parts.push(`${label.summary} seq ${checkpoint.seq}${notes} (${lang === 'en' ? `original ${cost}, view to expand` : `原文 ${cost}，可展开`})：${quote(oneLine(body, 70))}`)
   }
   const assistantText = nodes
     .filter(node => node.kind === 'assistant')
     .map(node => blocksText(node.message.content))
     .find(text => text.trim().length > 0)
   if (assistantText !== undefined) parts.push(`${label.assistant}：${quote(oneLine(assistantText, 60))}`)
-  const counts = new Map()
-  for (const node of nodes) {
-    if (node.kind !== 'assistant') continue
-    for (const call of toolCallsOf(node.message.content)) counts.set(call.name, (counts.get(call.name) ?? 0) + 1)
+  const row = { counts: new Map(), descriptions: [] }
+  const outline = []
+  for (const { seq, message } of original) appendOutline(outline, seq, message)
+  for (const item of outline) {
+    if (item.role !== 'tool') continue
+    for (const [name, n] of item.counts) row.counts.set(name, (row.counts.get(name) ?? 0) + n)
+    row.descriptions.push(...item.descriptions.slice(0, 3 - row.descriptions.length))
   }
-  if (counts.size > 0) {
-    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5)
-    parts.push(`${label.tools} ${top.map(([name, count]) => `${name}×${count}`).join(' ')}`)
+  for (const entry of outline.filter(item => item.role === 'context').slice(0, 2)) {
+    const item = pointEntry(session, entry, lang)
+    parts.push(`${item.label}：${quote(item.preview)}`)
   }
+  if (row.counts.size > 0) parts.push(`${label.tools} ${toolSummary(row)}`)
   const injected = nodes.filter(node => node.kind === 'context').length
-  if (injected > 0) parts.push(`${label.injected}×${injected}`)
+  const returning = nodes.reduce((total, node) => total + (node.returns ? node.tokens : 0), 0)
+  if (injected > 0) parts.push(`${label.injected}×${injected}${returning > 0 ? label.returns(fmtTokens(returning)) : ''}`)
   return parts.length > 0 ? parts.join(' · ') : `${nodes.length} ${label.nodes}`
 }
 
@@ -201,39 +255,25 @@ const SEQ_SPAN = /seq (\d+)[–-](\d+)/g
 const MESSAGE_EVENTS = new Set(['user/message', 'assistant/message', 'tool/result', 'system/message', 'developer/message'])
 
 /**
- * The original-log span a run of nodes stands for. A replacement node has a
- * late seq of its own; its shadowed seqs (from `sourceEventSeqs`) or, failing
- * that, the "seq a–b" it cites give the span it stands for.
+ * The original seqs a node stands for. A replacement has a late seq of its
+ * own; the messages it shadows give its span or, failing that, the "seq a–b" it cites.
  * @param {any} session - the Session.
- * @param {any[]} nodes - consecutive snapshot nodes.
+ * @param {any} node - its seq, kind, event and message.
  * @returns {{ low: number, high: number }} inclusive original seq span.
  */
-export function originalSpan(session, nodes) {
-  let low = Number.POSITIVE_INFINITY
-  let high = Number.NEGATIVE_INFINITY
-  const take = (seq) => {
-    low = Math.min(low, seq)
-    high = Math.max(high, seq)
+function originalSpan(session, node) {
+  const seqs = node.kind === 'checkpoint' ? shadowedMessageSeqs(session, node.event) : []
+  if (node.kind === 'checkpoint' && seqs.length === 0) {
+    for (const [, low, high] of blocksText(node.message.content).matchAll(SEQ_SPAN)) seqs.push(Number(low), Number(high))
   }
-  for (const node of nodes) {
-    if (node.kind === 'checkpoint') {
-      const shadowed = shadowedMessageSeqs(session, node.event)
-      if (shadowed.length > 0) {
-        for (const seq of shadowed) take(seq)
-        continue
-      }
-      let cited = false
-      for (const match of blocksText(node.message.content).matchAll(SEQ_SPAN)) {
-        cited = true
-        take(Number(match[1]))
-        take(Number(match[2]))
-      }
-      if (cited) continue
-    }
-    take(Number(node.seq))
-  }
-  return { low, high }
+  return seqs.length === 0 ? { low: node.seq, high: node.seq } : { low: Math.min(...seqs), high: Math.max(...seqs) }
 }
+
+/**
+ * @param {any[]} nodes - snapshot nodes.
+ * @returns {{ low: number, high: number }} the original seqs they stand for together.
+ */
+export const spanOver = nodes => ({ low: Math.min(...nodes.map(node => node.span.low)), high: Math.max(...nodes.map(node => node.span.high)) })
 
 /**
  * Message-event seqs a replacement event shadows, read from its `sourceEventSeqs`
@@ -259,36 +299,76 @@ export function shadowedMessageSeqs(session, event, depth = 0) {
 }
 
 /**
- * Resolve a seq range to node indices. Exact seqs are used as given; an end
- * that is not a current node snaps inward to the first node at or after
- * `fromSeq` and the last node at or before `toSeq`, scanning in surface order.
+ * Where each turn of the log starts, for {@link describeOrigin}.
+ * @param {any} session - the Session.
+ * @returns {{ seq: number, turn: number }[]} turn starts in log order.
+ */
+export function turnStarts(session) {
+  const out = []
+  const end = Number(session.seq)
+  for (let seq = 0; seq < end; seq += 1) {
+    const event = session.eventAt(seq)
+    if (event?.type === 'turn/start') out.push({ seq, turn: event.data.turn })
+  }
+  return out
+}
+
+/**
+ * What a run of nodes stands for, in terms a person recognizes: which turns,
+ * when, how many messages, and how it opened. Earlier replacements count as
+ * the messages they replaced.
+ * @param {any} session - the Session.
+ * @param {any[]} nodes - consecutive snapshot nodes.
+ * @param {{ seq: number, turn: number }[]} turns - from {@link turnStarts}.
+ * @returns {{ firstTurn: number | null, lastTurn: number | null, from: number | null, to: number | null, messages: number, opening: string }} the description; times are epoch milliseconds.
+ */
+export function describeOrigin(session, nodes, turns) {
+  const seqs = nodes.flatMap((node) => {
+    const shadowed = node.kind === 'checkpoint' ? shadowedMessageSeqs(session, node.event) : []
+    return shadowed.length > 0 ? shadowed : [Number(node.seq)]
+  }).sort((a, b) => a - b)
+  const events = seqs.map(seq => session.eventAt(seq)).filter(event => event !== undefined)
+  const turnOf = seq => turns.findLast(start => start.seq <= seq)?.turn ?? null
+  const textOf = event => oneLine(blocksText(session.deriveEventMessage(event)?.content), 80)
+  const opening = events.find(event => event.type === 'user/message' && event.data.source?.kind === 'user' && textOf(event) !== '')
+    ?? events.find(event => event.type === 'assistant/message' && textOf(event) !== '')
+    ?? events.find(event => textOf(event) !== '')
+  return {
+    firstTurn: events.length === 0 ? null : turnOf(seqs[0]),
+    lastTurn: events.length === 0 ? null : turnOf(seqs[seqs.length - 1]),
+    from: events[0]?.time ?? null,
+    to: events.at(-1)?.time ?? null,
+    messages: events.length,
+    opening: opening === undefined ? '' : textOf(opening),
+  }
+}
+
+/** Whether a node is the one a seq names: by its own, or by one of the originals it stands for, which is what the index shows. */
+const names = (node, seq) => node.seq === seq || (node.span.low <= seq && seq <= node.span.high)
+
+/**
+ * @param {Snapshot} snapshot - the snapshot.
+ * @param {number} seq - seq of a node, or of an original it stands for.
+ * @returns {any | undefined} the node.
+ */
+export const nodeBySeq = (snapshot, seq) => snapshot.nodes.find(node => names(node, seq))
+
+/**
+ * Resolve a seq range to node indices. An end that belongs to no message snaps
+ * inward to the next one. A node that stands for several originals is taken whole.
  * @param {Snapshot} snapshot - the snapshot.
  * @param {number} fromSeq - requested first seq.
  * @param {number} toSeq - requested last seq.
  * @returns {{ startIdx: number, endIdx: number } | null} indices, or null when no node falls inside.
  */
-export function rangeBySeq(snapshot, fromSeq, toSeq) {
-  const low = Math.min(fromSeq, toSeq)
-  const high = Math.max(fromSeq, toSeq)
-  const { nodes, indexOfSeq } = snapshot
-  let startIdx = indexOfSeq.get(low)
-  if (startIdx === undefined) {
-    startIdx = nodes.findIndex(node => Number(node.seq) >= low && Number(node.seq) <= high)
-    if (startIdx === -1) return null
-  }
-  let endIdx = indexOfSeq.get(high)
-  if (endIdx === undefined) {
-    endIdx = -1
-    for (let index = nodes.length - 1; index >= 0; index -= 1) {
-      const seq = Number(nodes[index].seq)
-      if (seq <= high && seq >= low) {
-        endIdx = index
-        break
-      }
-    }
-    if (endIdx === -1) return null
-  }
-  return startIdx <= endIdx ? { startIdx, endIdx } : { startIdx: endIdx, endIdx: startIdx }
+export function rangeBySeq({ nodes }, fromSeq, toSeq) {
+  const ends = [Math.min(fromSeq, toSeq), Math.max(fromSeq, toSeq)]
+  const [first, last] = ends.map(seq => nodes.findIndex(node => names(node, seq)))
+  // By their own seqs, a replacement at the beginning is newer than what follows it.
+  if (first !== -1 && last !== -1) return { startIdx: Math.min(first, last), endIdx: Math.max(first, last) }
+  const startIdx = first !== -1 ? first : nodes.findIndex(node => node.span.low >= ends[0])
+  const endIdx = last !== -1 ? last : nodes.findLastIndex(node => node.span.high <= ends[1])
+  return startIdx === -1 || endIdx < startIdx ? null : { startIdx, endIdx }
 }
 
 /**
@@ -299,13 +379,21 @@ export function rangeBySeq(snapshot, fromSeq, toSeq) {
  */
 export function renderIndex(snapshot, folded = new Set()) {
   const mark = snapshot.lang === 'en' ? ' [folded]' : ' [已折叠]'
-  return snapshot.segments
-    .map((segment) => {
+  const lines = []
+  for (const earlier of snapshot.boundary >= 0 ? [true, false] : [false]) {
+    if (snapshot.boundary >= 0) {
+      const total = snapshot.nodes.filter(n => n.earlier === earlier && n.kind !== 'system').reduce((n, item) => n + item.tokens, 0)
+      const names = snapshot.lang === 'en' ? ['New since then', 'Left by the last curation'] : ['这一轮新增的', '上次整理留下的']
+      const percent = Math.round(total / Math.max(snapshot.totalTokens, 1) * 100)
+      lines.push(`${names[Number(earlier)]} · ${fmtTokens(total)}${earlier ? ` · ${percent}%` : ''}`)
+    }
+    for (const segment of snapshot.segments.filter(s => s.earlier === earlier)) {
       let hasFolded = false
       for (let index = segment.startIdx; index <= segment.endIdx; index += 1) if (folded.has(index)) hasFolded = true
-      return `${segment.id.padEnd(4)} seq ${segment.span.low}–${segment.span.high}  ${fmtTokens(segment.tokens).padStart(6)}  ${segment.label}${hasFolded ? mark : ''}`
-    })
-    .join('\n')
+      lines.push(`${segment.id.padEnd(4)} seq ${segment.span.low}–${segment.span.high}  ${fmtTokens(segment.tokens).padStart(6)}  ${segment.label}${hasFolded ? mark : ''}`)
+    }
+  }
+  return lines.join('\n')
 }
 
 /**
@@ -340,10 +428,26 @@ export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
         preview = `「${oneLine(blocksText(node.message?.content), 140)}」`
     }
     const marks = [
-      index < snapshot.firstIdx || index >= snapshot.protectedFromIdx ? ` [${label.protected}]` : '',
+      node.locked ? ` [${label.protected}]` : '',
+      node.returns ? ` [${label.back}]` : '',
       folded.has(index) ? (snapshot.lang === 'en' ? ' [folded]' : ' [已折叠]') : '',
     ].join('')
     lines.push(`seq ${node.seq} [${tag}] ${fmtTokens(node.tokens)}${marks} ${preview}`.trimEnd())
+    if (node.kind === 'checkpoint') {
+      const original = originalRange(snapshot.session, [node])
+      const outline = []
+      for (const { seq, message } of original) appendOutline(outline, seq, message)
+      let next = 0
+      for (const row of outline) {
+        const item = pointEntry(snapshot.session, row, snapshot.lang)
+        const range = row.seq === row.end ? row.seq : `${row.seq}–${row.end}`
+        while (next < original.length && original[next].seq < row.seq) next++
+        const from = next
+        while (next < original.length && original[next].seq <= row.end) next++
+        const facts = row.role === 'tool' ? factLine(factsFor(snapshot.session, original.slice(from, next)), snapshot.lang) : ''
+        lines.push(`  seq ${range} ${stamp(item.time)} ${item.label}: ${item.preview} ${facts}`.trimEnd())
+      }
+    }
   }
   return lines.join('\n')
 }
@@ -351,31 +455,40 @@ export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
 /**
  * Full model-visible text of one node, for the `read` operation and the archive.
  * @param {any} node - a snapshot node, or any `{ seq, kind, message, toolName }`.
- * @returns {string} the text: message text, then tool calls with their arguments.
+ * @returns {string} the text, with tool calls and their arguments in place, and which tools came or went.
  */
 export function nodeText(node) {
-  const message = node.message
-  if (message === null || message === undefined) return ''
-  const text = blocksText(message.content)
-  if (message.role !== 'assistant') return text
-  const calls = toolCallsOf(message.content).map(call => `→ ${call.name}(${call.arguments ?? ''})`)
-  return [text, ...calls].filter(part => part.length > 0).join('\n')
+  return (node.message?.content ?? [])
+    .map((block) => {
+      switch (block.type) {
+        case 'tool-call':
+          return `→ ${block.name}(${block.arguments ?? ''})`
+        case 'tool-addition':
+        case 'tool-removal':
+          return `${block.type}: ${block.toolName}`
+        default:
+          return blocksText([block])
+      }
+    })
+    .filter(part => part.length > 0)
+    .join('\n')
 }
 
 /**
  * @typedef {object} Snapshot
+ * @property {any} session - original log behind this snapshot.
+ * @property {number} boundary - last successful curation or compaction, or -1.
  * @property {'zh'|'en'} lang - label language.
- * @property {any[]} nodes - surface nodes in order: { index, seq, tokens, kind, event, message, toolName }.
+ * @property {any[]} nodes - surface nodes in order: { index, seq, span, tokens, returns, kind, event, message, toolName }; `span` are the original seqs it stands for, `returns` when DSH puts it back after it is cut.
  * @property {any[]} segments - index segments: { id, startIdx, endIdx, startSeq, endSeq, span, tokens, label }.
  * @property {Map<string, any>} segmentById - segment lookup by id ("S3").
- * @property {Map<number, number>} indexOfSeq - node index by seq.
  * @property {number} firstIdx - first curatable node index (after a system head).
  * @property {number} protectedFromIdx - first index of the protected recent tail.
  * @property {number} bigNodeTokens - nodes this large are never protected.
- * @property {number} totalTokens - measured request pressure at round start.
- * @property {number} surfaceTokens - route-priced surface tokens.
+ * @property {number} totalTokens - size of the context at round start.
+ * @property {(message: any) => number} estimate - price of one message.
  * @property {number} headTokens - tokens in the protected system head.
- * @property {number} curatableTokens - tokens in the curatable span.
+ * @property {number} curatableTokens - tokens in the curatable span, without what would come back.
  * @property {number} tailTokens - tokens in the protected tail.
  * @property {any[]} replayMessages - derived messages of every surface node, in order.
  */

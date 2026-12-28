@@ -1,0 +1,28 @@
+# Unit tests on every supported DSH line. They run on DSH's own session store and
+# token meter; no model is called and no key is needed.
+name: test
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 3 * * 1' # new DSH releases show up here before users meet them
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+        dsh: ['0.3.0-rc.4', latest, next]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install DSH ${{ matrix.dsh }}
+        run: npm install --global --prefix "$RUNNER_TEMP/dsh" --no-audit --no-fund --ignore-scripts "@deepseek-ai/dsh@${{ matrix.dsh }}"
+      - run: sh scripts/link-dsh.sh "$RUNNER_TEMP/dsh/lib/node_modules/@deepseek-ai/dsh"
+      - run: npm test
+      - run: npm pack --dry-run

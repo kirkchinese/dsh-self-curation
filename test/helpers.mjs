@@ -81,17 +81,27 @@ export function makeMeter() {
 }
 
 /**
- * A scripted model. Each script entry is a reply string (may contain <curate>
- * commands), { tool: name } for a native tool call, or 'overflow'.
+ * A scripted model. Each script entry is one answer: a reply string (it may
+ * contain <curate> commands), `{ tool: name }` for a native tool call,
+ * 'overflow', an Error to fail the request with, 'hang' to wait until the
+ * request is aborted, or a function that receives the request options and
+ * returns one of these. The last entry repeats when `repeat` is set.
  */
-export function fakeModel(script) {
+export function fakeModel(script, { repeat = false } = {}) {
   const calls = []
   const llm = {
     async* stream(options) {
       const index = calls.length
       calls.push(options)
-      const action = script[index]
+      let action = script[index] ?? (repeat ? script.at(-1) : undefined)
+      if (typeof action === 'function') action = await action(options)
       if (action === undefined) throw new Error(`no scripted answer for call ${index + 1}`)
+      if (action instanceof Error) throw action
+      if (action === 'hang') {
+        await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }))
+        yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'aborted', code: 'ABORTED' } } }
+        return
+      }
       if (action === 'overflow') {
         yield { type: 'finish', reason: { kind: 'error', failure: { message: 'context window exceeded', code: 'CONTEXT_WINDOW_EXCEEDED' } } }
         return
@@ -111,6 +121,9 @@ export function fakeModel(script) {
   }
   return { llm, calls }
 }
+
+/** The text of the last message of a recorded model request. */
+export const lastText = call => call.messages.at(-1).content.map(block => block.text ?? '').join('\n')
 
 /** Wrap one JSON command in the room's tag. */
 export const cmd = command => `<curate>${JSON.stringify(command)}</curate>`

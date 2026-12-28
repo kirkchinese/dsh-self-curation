@@ -114,10 +114,11 @@ export function toolCallsOf(content) {
  * @returns {string} the summary body.
  */
 export function checkpointBody(text) {
-  const open = text.indexOf('<compacted-summary>')
+  const open = text.search(/^<compacted-summary>/m)
   if (open === -1) return text
-  const close = text.lastIndexOf('</compacted-summary>')
-  return text.slice(open + '<compacted-summary>'.length, close === -1 ? undefined : close).trim()
+  const body = text.slice(open + '<compacted-summary>'.length)
+  const close = body.search(/^<\/compacted-summary>|^<recent-messages>/m)
+  return body.slice(0, close === -1 ? undefined : close).trim()
 }
 
 /**

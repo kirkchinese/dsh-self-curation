@@ -1,135 +1,132 @@
-# Self-curation (dsh-self-curation)
+# Self-curated context
 
 English | [中文](README.zh.md)
 
-A DeepSeek Harness (DSH) plugin. When the context fills up, the **conversation's own model** curates its context by relevance in a closed room before the task continues: it keeps what matters verbatim, summarizes or omits the rest, and every original it replaced is archived as a file it can read back.
+A plugin for DeepSeek Harness (DSH). **The model you are talking to chooses when to curate its context.** What matters stays word for word; the rest is summarized or left out. Then the model continues your work.
 
-It replaces or edits no agent preset and applies to every session of the profile it is installed in. The presets' own compaction stays in place as the fallback.
+![One row in the chat, and the panel on the right](docs/panel-en.png)
 
-## What it does
+## How it differs from ordinary compaction
 
-Ordinary compaction keeps the newest messages and has another request summarize the older ones by a fixed rule. Self-curation lets the model that knows the work decide what matters.
+| | DSH's own compaction | Self-curation |
+| --- | --- | --- |
+| What stays, what goes | By age: old messages become one summary, only the last stretch is kept | The model reads the whole conversation and decides by what your current work needs |
+| What was not touched | Apart from the last stretch, everything is now a summary | Not a word changes, and it is still clear who said what |
+| When details are needed | Missing details need a separate lookup | The model can look up the originals by checkpoint, text or message number |
+| When you don't like it | No way back | Undo the whole curation, or restore a single passage |
 
-1. **Trigger**: before each step the plugin measures the context. By default 35% of the window is kept for curation: with a 1M window, curation starts near 682K, always before the preset's own compaction would.
-2. **The room**: the original task is paused. The model sees its **whole context**, followed by one instruction message with a segment index, the rules, and live "used / total / left" figures.
-3. **Curation**: the model writes `<curate>{…}</curate>` commands in its reply: view segment details, read a node in full by pages, mark ranges to summarize, omit or keep, look at the scratch paper (the curated context and its size), and return done. Anything it does not mark stays verbatim, with its roles and text unchanged.
-4. **Applying**: marks go through DSH's own compaction transaction. Each replaced original is archived as a file; the replacement text carries its path and says "this is only a summary; for details the archive is authoritative, read or grep it before answering", which guides weaker models back to the source.
-5. **Leaving**: only when the context is at or below the target (60% of the threshold by default) and the model returns done does the task continue. The curation dialogue itself does not stay in the later context.
+## Does it work
 
-### What the room guarantees
+These results are from an earlier version, before model requests and direct recall. We ran the same conversations three ways (DeepSeek V4.1 Flash, 15 conversations, 160 checks, compacted 2 to 4 times each):
 
-- **The prompt cache survives**: a room request starts with exactly the conversation's previous request: the same system prompt, the same tool declarations, the same history. The instruction is appended as a new message and the commands are written as text, so no tool is added. Measured: the first room request hit the whole cached conversation prefix; only the content new to that step and the instruction were uncached.
-- **No exit before done**: a round that ends without done (out of steps, out of room, or a failed request) applies the marks made so far, and a new round tells the model the curation is not finished and it may continue or return done right away. The room gives up, leaving the work to the preset's compaction, only after two rounds without progress, after the maximum number of rounds, or when the user stops the task.
-- **The room keeps its own account**: its base is the whole context plus the instruction; every later exchange is scratch work whose outcome lives in the plan. When the next request would not fit, the scratch is cleared and the round resumes with every mark kept (the base is unchanged, so the cache still applies). An oversized result is cut with a note asking the model to narrow it down.
-- **Folding when nothing fits**: when even the context plus the instruction would not fit the window (say, a tool result of several hundred thousand tokens arrived in one step), the largest nodes show only their beginning and end, with a marker telling the model to read the rest. A huge node is never protected, even when it is the newest one.
-- **Originals can be read back**: every curated range is archived as a private file (directory 0700, file 0600). A range curated twice archives the first originals, not a summary of a summary.
+| | Correct | Cost |
+| --- | --- | --- |
+| Never compacted | 160/160 | ¥2.13 |
+| DSH's own compaction | 148/160 | ¥4.41 |
+| Self-curation | 160/160 | ¥3.06 |
+
+We also asked whether it is still the same companion. A conversation first settles on names, code words and habits, then goes through five compactions. Three models from other vendors judged the answers blind, out of 5: never compacted 4.4, self-curation 4.6, DSH's own compaction 3.8.
+
+The sample is small and covers one model. The threshold was lowered to 60K tokens so that a conversation is compacted several times, which puts DSH's own compaction at a disadvantage: the system prompt and the tools take about 10K and do not shrink with it, and the recent part it keeps is larger than the setting says, because it counts tokens in its own way. So it compacts more often and costs more, and part of the difference in cost comes from that.
+
+With default settings, where compaction comes at about 700K tokens, two conversations each gave 24/24 for self-curation (¥1.33 and ¥1.49) and 21/24 for DSH's own compaction (¥1.47 and ¥1.91).
 
 ## Install
 
-Requires DSH `>=0.3.0-rc.4 <0.4.0` and Node 22.19+.
-
-From a local checkout (while the repository is private):
+Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1).
 
 ```sh
-git clone https://github.com/kirkchinese/dsh-self-curation.git
-dsh plugin --profile web add ./dsh-self-curation
+dsh plugin --profile web add ./kirkchinese-dsh-self-curation-1.0.0-rc.3.tgz
 ```
 
-Replace `web` with the profile to install into, or use **Plugins → Add plugin** in the Web UI. Installation adds the package to the profile's `dsh.profile.bundles`, and its `cordis.patch.yml` inserts one host-level group:
+Run this from the directory containing the package. Refresh the page after first installation. To upgrade, install the new package, restart DSH, then refresh. Existing switches and records still work. The tool declarations changed, so the first request after upgrading may reread the entire conversation, particularly on Claude.
 
-```yaml
-- insert:
-    - id: self-curation
-      name: cordis:group
-      group: true
-      isolate:
-        compaction: true        # never collides with the presets' own compaction
-      config:
-        - id: self-curation-engine
-          name: '@kirkchinese/dsh-self-curation'
-          config:
-            curation: {}
-```
+DSH's own compaction stays where it is. It takes over when a curation did not work out and the context gets close to the limit, and `/compact` still works.
 
-Uninstall with `dsh plugin --profile web remove @kirkchinese/dsh-self-curation`.
+## Using it
 
-## Use
+**You don't have to do anything.** Select Curate next to the message box to see two lines. With a 1,000,000-token window, the model gets one reminder at 390K. It can ask to curate when a piece of work is done or the topic changes. If it doesn't ask, curation starts automatically before the next step at 650K. Both lines follow your configured window.
 
-- **Side panel**: pick "Self-curation" from the right sidebar's "+" in a conversation, or click the "Curate xx%" button left of the composer. The panel shows usage against the thresholds, live progress while curating, and every curation: what each round did, the archived original of each mark (viewable in place), and the full room dialogue.
-- **Curate now**: the panel's "Curate" button, or `/curate` in the chat. It curates once, threshold or not, with no size requirement. When the agent is idle, the plugin opens a turn at once and the turn closes right after the curation, adding no message and no model reply. During a task, it runs before the next step.
-- **Pause per session**: the panel switch, or `/curate pause` and `/curate resume`. A manual curation still works while paused.
-- **Status**: `/curate status`; `/curate cancel` cancels a curation that has not run yet (during a task, or for a session that is not loaded).
-- **Settings**: this plugin's **Configure** page under Plugins. Every setting is live: saving applies it to all sessions at once without a restart, and the change is written to the current profile's `cordis.patch.yml`.
+- **To save progress**, select Save checkpoint, enter a title and optional notes, or type `/curate save API review`. Later, just ask the model to “look at checkpoint #2.” The model can save checkpoints too. Saving alone does not start curation.
+- **When the model requests curation**, it normally finishes answering first. Review or edit its notes in the panel, or select Cancel curation. You can also type `/curate stop`. Curation starts sooner if usage reaches the automatic threshold. The checkpoint survives cancellation or a skipped request.
 
-## Settings (under `curation`)
+- **To curate now**, select Curate next to the message box, then Curate now. Or type `/curate`, with a request if you like: `/curate keep the API details`.
+- **To see what changed**, open the timeline in the panel. Expand a checkpoint or curation to read notes, changed files, test summaries and original text. Each curation takes one row in the chat.
+- **To go back**, Undo curation opens a new conversation with the original roles and everything said since; the old one stays as it is. Restore this passage puts one original back into this conversation, as a user message. Both tell you first how many tokens it will take.
+- **While it curates** you can keep typing; your message waits its turn. You can stop at any time and keep what is already done.
+- **To curate only some conversations**, select Curate and use the switch at the top of the panel, or type `/curate on` and `/curate off`. A conversation that is off is left to DSH's own compaction when it fills up, and you can still curate it yourself. Forks start out the way the original was, and then go their own way.
 
-| Setting | Default | Meaning |
+To have it the other way round, with only the conversations you pick, set Curate automatically to Only the ones I turn on.
+
+## Questions
+
+**Can it lose something important?**
+It can judge wrong. With `recall_context` the model can list checkpoints, search text, read original lines and put details back during the next curation. Search tries the whole phrase first. If that fails, `freezer|starting current|63A` matches any of the three terms. You can also read and restore originals in the panel.
+
+**What does it cost?**
+The model reads the context while curating. It can reuse a live cache when the model and prefix stay the same. After a change to earlier messages, the next request rereads what remains.
+
+**Why can't the model ask right after I enable it?**
+New conversations with automatic curation and requests enabled get `curate_context` and `recall_context` from the start. Adding a tool later can force a full reread. Existing conversations wait until an idle curation or compaction changes the context, or a new turn starts after more than 70 minutes of inactivity. Background jobs and subagents may extend this wait. Automatic curation still works. Turning it off leaves existing tools available for saving and recall but disables requests.
+
+**Does my conversation go anywhere else?**
+By default, the model that curates is the one the conversation already uses. If you choose another model, it will receive the context too. Archives and records stay on your computer and are deleted with the conversation. You can clear archives from the panel.
+
+**Why does DSH's usage ring hardly move after a curation?**
+It is updated by the next request. The sizes in the panel and in the chat row are corrected with the usage your provider reports.
+
+**What if I switch to a model with a smaller window?**
+The previous model curates first, because it holds the whole conversation, and then the new one takes over.
+
+**Can I use it with the ChatGPT subscription plugin?**
+With automatic curation on, `checkpoint` requests from the subscription plugin are handled as curation requests under the same rules. Cancelling a checkpoint also withdraws a pending request it forwarded. To keep the subscription plugin from compacting first, set its compaction decision mode to Conservative and turn off Compact before cache expires. Conversations with automatic curation off are not affected.
+
+## Settings
+
+Select Change settings at the bottom of the panel, then Self-curation under Components. Changes apply to all conversations as soon as you save.
+
+| Setting | Default | |
 | --- | --- | --- |
-| `enabled` | `true` | Off leaves everything to the preset's compaction |
-| `roomRatio` | `0.35` | Share of the window kept for the room; threshold = window × (1 − roomRatio) |
-| `thresholdTokens` | `0` | Above 0, use this threshold; 0 uses roomRatio. Never above the preset's compaction trigger |
-| `targetRatio` | `0.6` | Returning done needs the context ≤ threshold × targetRatio |
-| `minRoomRatio` | `0.08` | Fold the largest nodes when the room is below this share of the window |
-| `protectTailTokens` | `16000` | The most recent tokens stay verbatim (except a single node of 5% of the window or more) |
-| `segmentTokens` | `24000` | Long turns are split into index segments of about this size |
-| `maxRounds` | `6` | Rounds before giving up; two rounds without progress also stop |
-| `maxSteps` | `16` | Model calls per round |
-| `maxRestarts` | `3` | Times a round may clear its exchanges when out of room (marks kept) |
-| `maxOutputTokens` | `32000` | Output cap of each room call; it shrinks with the remaining room |
-| `retryGrowthTokens` | `32000` | After giving up, wait for this much growth before retrying |
-| `safetyMarginTokens` | `32768` | The threshold stays this far below the main input limit |
-| `language` | `auto` | Instruction language: `auto` / `zh` / `en` |
-| `archive` | `true` | Archive originals |
-| `provider` / `model` | empty | Room model; empty uses the conversation's own model (best cache reuse) |
-| `dataDir` | empty | Records and archives; empty = `<DSH home>/data/self-curation` |
-| `testRoomTokens` / `testWindowTokens` | `0` | Testing only: pretend the room / the window is this small |
+| Curate automatically | all conversations | Or only the ones you turn on, or off for the whole plugin. A conversation's own switch comes first |
+| When to curate automatically | 65% | Share of the window, capped by usable space and DSH's compaction threshold |
+| Let the model request curation | on | Only in conversations with automatic curation enabled. Subagents do not get this tool |
+| When the model can ask | 60% | Share of the automatic threshold. Choose 40%, 50%, 60%, 70%, 80%, or Unlimited. Unlimited still reminds at 60% |
+| Curate while idle | off | Once after a completed turn with no subagents running. The delay from the last request defaults to 50 minutes; change it in Advanced. The extra call is wasted if you never return |
+| Minimum context size | 80% | Share of the automatic threshold for idle curation, e.g. 520K at a 650K threshold. Background jobs do not block it. A restart does not catch up on missed runs |
+| When curation space runs out | Continue curating | Clear working exchanges and continue, or return to chat immediately. Both keep changes |
+| Archive limit | 1024 MB | For all conversations. When full, old archives nothing refers to go first; after that no new ones are saved, and curation goes on |
+| Curation model | the conversation's own | Another model cannot use the conversation's cache |
 
-Defaults on common windows (output reserve as DSH sets it for DeepSeek):
+At turn end, a request needs to reach the request line, grow by at least 32K tokens since curation (configurable), and have at least 10% available to curate. Interrupting a turn requires 20%, at least 16 steps since curation and no running subagents or background jobs launched this turn. Otherwise the request is reconsidered at turn end. None of these limits apply to manual curation.
 
-| Window | Output reserve | Threshold | Done at ≤ | Room |
-| --- | --- | --- | --- | --- |
-| 1,048,576 | 256,000 | 681,574 | 408,944 | about 367K |
-| 200,000 | 32,000 | 102,464 (capped at the preset's trigger) | 61,478 | about 98K |
+## How it works
 
-## Data
+1. The task pauses. The model considers what the last curation kept and what has happened since as one whole. The system prompt, latest question and unread tool exchange are protected, except for unusually large messages. The additional protected tail defaults to zero.
+2. The model uses curation tools or text commands to read originals, supplement a summary, quote exact lines, keep dialogue, summarize, omit and preview. Other tools do not run. Final notes go into the first replacement, with your edits first. Unmarked messages stay verbatim. The memory plugin restores its index as needed.
+3. Notes alone free no space. An empty plan, a failed command in the same reply or an increase in context size needs confirmation. Increases that would immediately trigger DSH compaction or exceed the window are blocked. Rewriting notes replaces the earlier version in the same curation and does not count as progress.
+4. A round that ends early applies existing marks and continues, except for unconfirmed increases. Two rounds without progress return to chat, sooner if the model only rewrites notes. DSH compaction remains a fallback.
+5. The marks are written in one go. Whatever happens in between, a lost connection, an exit or a stop, each passage is either replaced as a whole or untouched.
 
-- Records: `<dataDir>/records/<session>/<time>-<id>.json`, with every round's marks, usage and the full room dialogue.
-- Archives: `<dataDir>/archive/session-<hash>/seq-<from>-<to>-<random>.md`.
-- Per-session settings (paused, queued): `<dataDir>/sessions.json`.
+## Limits
 
-All of it stays on the machine.
+- Recall searches only text from this conversation, not images. Older conversations without the tool still get archive paths where available.
+- Incoming messages count toward usage but cannot be curated until the step after they arrive.
+- A restored passage comes back as one user message that says who said what. Undo the whole curation to get the original roles back.
+- A conversation forked from another cannot undo curations from before the fork. Do that in the original one.
+- With Claude and GPT, only the mechanics have been tested, against a simulated service. How well they curate has not been measured.
+- All sizes are estimates, and rougher before the first request. On Claude the size after a curation is estimated too high, so a little more may be cut than necessary.
 
-## Known limitations
+## Where data is kept
 
-- How "curate now" works: the plugin wakes an idle agent with a notice whose source kind is `self-curation`, curates before that step, then rejects the step (`PreStepDecision` `reject`), so the notice never enters history and the model does not reply; the chat shows one empty turn row. A running task is not interrupted; it curates before its next step.
-- Reading an archive needs file tools such as `read` / `grep`. A preset without them (plain chat) cannot read archives, though the originals remain in the session log and in the panel.
-- When the messages a single step brings in are larger than the target by themselves (a paste of several hundred thousand tokens), they are not in the session yet and cannot be curated, so the target may be out of reach; the room gives up and the preset's compaction and DSH's overflow recovery take over.
-- The cooldown after giving up is kept in memory; a restarted process tries again.
-- Token counts are estimates: DSH's meter counts about four characters per token, which is low for CJK; text the plugin adds is counted as one token per character, which is conservative.
-- Measured so far only with DeepSeek V4.1 Flash (`deepseek-official/deepseek-flash`).
+`<DSH home>/data/self-curation/`: copies under `archive/`, one record per curation under `records/`. Clearing archives does not delete originals or checkpoints in the session log. Recalled text goes into future model requests like any other tool result.
 
 ## Development
 
 ```sh
-sh scripts/link-dsh.sh     # link the installed DSH packages into node_modules
-node --test test/*.test.mjs
+sh scripts/link-dsh.sh           # link the DSH installed on this machine
+node --test test/*.test.mjs      # DSH's real session store, a scripted model, no network
+sh scripts/test-on.sh <DSH dir>  # the same on another DSH version
 ```
-
-The unit tests use a scripted model and call no API. Layout:
-
-| File | Role |
-| --- | --- |
-| `index.js` | Engine: trigger, room rounds, applying marks, panel API, `/curate` |
-| `src/room.js` | One round: requests, command execution, room account, clearing |
-| `src/protocol.js` | Instruction, `<curate>` parsing, the `[ROOM | …]` usage line |
-| `src/plan.js` | The plan: mark validation, pricing, scratch paper, the done check |
-| `src/snapshot.js` | Context snapshot: nodes, segment index, protected head and tail |
-| `src/fold.js` | The folded view used when nothing fits |
-| `src/archive.js` | Archives (expanding earlier summaries back to the original messages) |
-| `src/records.js` | Records and per-session settings |
-| `src/policy.js` | Threshold, target and room |
-| `src/remote.js`, `typert.host.js` | The Typert API for the browser |
-| `client/client.js` | Web UI: side panel, composer button, Configure page, bundle page |
 
 ## License
 

@@ -1,0 +1,61 @@
+# Changelog
+
+## 1.0.0-rc.3 (2026-12-28)
+
+- Save progress without curating, from the panel, `/curate save title`, or `curate_context` with `when: "later"`. Checkpoints and curations share one timeline. Open an entry to see notes, file changes, reported test counts and original text.
+- `recall_context` reads the conversation log directly. List checkpoints, search removed text by literal or alternatives, and read numbered lines, including the original behind a pruned tool result. Clearing archive copies leaves checkpoints and recall intact.
+- Each curation considers the previous context and what has arrived since together. Protect the latest user question and unread tool batch, with an additional protected tail of zero by default. Summaries can quote originals, recover earlier details or keep just the dialogue and brief tool facts.
+- The instructions now put lookup first when there is earlier material, followed by notes, then marking and finishing. Existing notes need not be repeated. To quote exact lines, give `quotes` a message number and either line numbers or a piece of text to find. Text matches can span lines; gaps are indicated and more than 20 matching lines require a narrower search.
+- Keep a single copy of the latest notes across rounds, escaping reserved tags. Rewriting notes alone no longer extends the round. Review missing details, tiny savings, failed commands and empty plans before finishing. The room accepts native curation and recall calls as well as text commands; no unrelated tool is executed.
+- Confirm a larger context before committing it. Block an increase if the result would immediately trigger DSH compaction or run out of context space. Reductions remain allowed even above the threshold.
+- Save notes even when the model’s request is deferred or cancelled. Check eligibility again at turn end. Optional idle curation defaults to off; when enabled it waits 50 minutes and requires 80% of the automatic threshold.
+- Existing records, settings and undo remain usable. Restart DSH and refresh after upgrading. Changed tool declarations can cause a one-time cache reread.
+
+## 1.0.0-rc.2 (2026-12-28)
+
+- The model can request curation after it finishes answering or before its next step. The panel shows both starting lines; review, edit or cancel a pending request and see the initiator and notes in the record.
+- The request tool is local to the conversation. To avoid a full reread, existing conversations wait for an idle replacement or cache expiry. No tool or reminder is added to subagents.
+- In conversations with automatic curation on, subscription `checkpoint` requests use the same rules. Page reads, releases and cancellations still reach the subscription plugin.
+- The model may write notes alongside its first commands. Notes survive scratch resets and later rounds. A person's instructions take priority.
+- The model can finish at any size. If curation space runs out, keep the marks and either continue with fresh scratch space or return to chat.
+- Settings, records and undo from rc.1 remain usable. Restart DSH and refresh the page after upgrading.
+
+## 1.0.0-rc.1 (2026-12-28)
+
+**New**
+
+- Every conversation has its own switch, at the top of the panel or with `/curate on` and `/curate off`. A setting says what goes for the others: all conversations, only the ones you turn on, or none. Forks and undone copies start out like the original, and subagents follow the conversation that started them.
+- Undo a whole curation in a new conversation with the original roles, or restore a single passage in place. Both show the cost first.
+- A new panel: how much is used, when the next curation comes, and what the last one changed, passage by passage, next to the originals.
+- `/curate` takes a request in your own words, for example `/curate keep the API details`. `/curate stop` ends a running curation and keeps what is done.
+- You can keep typing while the context is curated.
+- One curation is one row in the chat, automatic or asked for. An idle conversation is curated outside any turn, so no empty turn is left behind.
+- Switching to a model with a smaller window: the previous model curates first.
+- Archives are deleted with their conversation, have a size limit, and can be cleared. A lost archive is rebuilt from the conversation log.
+- The panel says so when another plugin may compact first, and where to change that.
+
+**Better**
+
+- Sizes follow what the provider reports. DSH's estimate is far too low for Chinese text and for Claude, which made the model cut much more than it had to.
+- Context that DSH puts back by itself, such as the list of skills, no longer counts as saved.
+- The model's marks are applied in one go: whatever happens in between, every passage is either replaced as a whole or untouched.
+- A curation with next to nothing to cut does not start by itself, and one that makes no progress ends after at most six calls instead of 32.
+- After a curation that did not finish, the wait before the next one survives a restart.
+- Requests name their own purpose, so subscription plugins neither compact the context first nor hand the request to another model.
+- A `<curate>` that is only mentioned or shown as an example does not run.
+
+**Changed**
+
+- Works on DSH 0.3 (from 0.3.0-rc.4) and 0.4 (from 0.4.0-rc.1).
+- The plugin no longer builds on DSH's compaction backend; it writes the same log entries itself.
+- Subagent conversations are no longer curated automatically by default.
+
+## 0.4.1 (2026-12-20)
+
+- Curate now: an idle conversation starts at once.
+- The replacement text says that the archived original is authoritative for details.
+
+## 0.4.0 (2026-12-20)
+
+- The model curates with text commands, so the request keeps the conversation's exact prefix and prompt cache.
+- One host-level plugin instead of an agent preset; side panel, settings page and `/curate`.

@@ -5,16 +5,22 @@
 //
 // Seats: a right-sidebar page ("Self-curation") for the open session, a composer
 // button that opens it, the plugin row's configuration page (volatile settings
-// written through the Host settings form), and the bundle page (recent rooms).
+// written through the Host settings form), and the bundle page (recent curations).
 window.__ModuleLoader__.load({
   id: '@kirkchinese/dsh-self-curation',
   factory(require) {
     const React = require('react')
-    const { createPortal } = require('react-dom')
+    const {
+      Button, Input, Switch, StateDot, Modal, IconLayersOutlineRegular: Layers,
+      IconArchiveOutlineRegular: Archive, IconChevronDownOutlineRegular: Down,
+      IconChevronRightOutlineRegular: Right, IconWarningOutlineRegular: Warning,
+    } = require('@deepseek-ai/dsh-client-ui-primitives/client')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useState, useSyncExternalStore } = React
+    const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React
 
     const PACKAGE = '@kirkchinese/dsh-self-curation'
+    /** Replacing the package brings a new page at once, but DSH keeps the other half until it restarts. */
+    const VERSION = '1.0.0-rc.3'
     const ROW_ID = 'self-curation-engine'
     const TAB_ID = PACKAGE
     const TAB_KIND = 'self-curation'
@@ -45,419 +51,13 @@ window.__ModuleLoader__.load({
       ],
     }
 
-    // ---------------------------------------------------------------- locale
-    const DICT = {
-      zh: {
-        title: '上下文自整理',
-        guide: '让模型在上下文快满时自己整理，查看状态和整理记录',
-        button: '整理',
-        stateOff: '已关闭',
-        statePaused: '已暂停',
-        stateBusy: '整理中',
-        stateQueued: '已安排',
-        stateIdle: '待命',
-        stateCold: '会话未加载',
-        context: '上下文',
-        window: '窗口',
-        threshold: '整理阈值',
-        target: '返回完成需 ≤',
-        basic: '默认压缩',
-        room: '整理空间',
-        toThreshold: '距离整理阈值还有 {n}',
-        overThreshold: '已超过整理阈值 {n}，下一步开始时整理',
-        noUsage: '这个会话还没有发出过请求，暂无用量。',
-        coldNote: '会话没有加载到内存（例如刚重启），用量要等下一次请求后才有。整理记录照常显示。',
-        progress: '第 {round} 轮 · 第 {step} 步 · ctx {used}/{window} · 标记 {marks} 处 · 计划 → {projected}',
-        progressOpening: '正在打开整理房间…',
-        progressApplying: '第 {round} 轮结束，正在应用 {marks} 处标记…',
-        folded: '大节点已折叠 {n} 个',
-        queued: '已安排一次整理：会在下一步开始前进行（会话没有加载时，在下次使用时进行）。',
-        cancelQueued: '取消',
-        curateNext: '立即整理',
-        curateNextHint: '空闲时马上开启一个回合来整理，整理完这个回合直接结束，不追加消息；任务进行中时在下一步开始前整理。不论有没有到阈值，这次没有大小要求。',
-        pauseLabel: '暂停本会话的自动整理',
-        pauseHint: '只影响这个会话；手动整理仍然可用。',
-        cooldown: '上次整理没有完成（当时约 {at}）。上下文再增长 {grow} 后会重试；在那之前由默认压缩兜底。',
-        disabledNote: '自整理在插件设置里关闭了（enabled = false），不会整理任何会话。',
-        history: '本会话的整理记录',
-        historyAll: '最近的整理（所有会话）',
-        noHistory: '还没有整理记录。',
-        auto: '自动',
-        manual: '手动',
-        rounds: '{n} 轮',
-        steps: '{n} 步',
-        outcome: { done: '完成', 'gave-up': '放弃', 'no-room': '空间不足', error: '出错', cancelled: '已取消', 'nothing-curatable': '无可整理' },
-        end: { done: '返回完成', steps: '步数用完', restarts: '多次清空', 'no-room': '放不下', error: '请求出错' },
-        roundTitle: '第 {n} 轮',
-        roundMeta: '{end} · {steps} 步 · 清空 {restarts} 次 · {before} → {after}',
-        foldedList: '折叠的节点：{list}',
-        applied: '已应用',
-        failed: '没能应用',
-        summarize: '概括',
-        drop: '省略',
-        viewOriginal: '查看原文',
-        showDialogue: '查看整理对话',
-        hideDialogue: '收起整理对话',
-        instruction: '整理说明',
-        reasoning: '思考',
-        results: '指令结果',
-        restart: '清空往来（{reason}），已做的 {marks} 个标记保留',
-        overflow: '服务端报告超出上下文',
-        requestError: '请求出错：{error}',
-        usage: '用量：未命中 {miss} · 命中缓存 {hit} · 输出 {out}',
-        loading: '加载中…',
-        retry: '重试',
-        close: '关闭',
-        error: '出错了：{error}',
-        disconnected: '与主机的实时连接断开，正在重连…',
-        archiveTitle: '原文存档',
-        truncated: '（文件太大，只显示了前一部分）',
-        settingsWhere: '参数在“插件”页这个插件的“配置”里修改，保存后立即生效。',
-        dataDir: '记录和存档目录：{dir}',
-        session: '会话 {id}',
-        // configuration page
-        cfgTitle: '自整理参数',
-        cfgIntro: '这些参数保存在当前 profile 里，保存后立即对所有会话生效，不用重启。',
-        cfgExample: '示例（1M 窗口、输出预留 256K）：整理阈值约 {threshold} · 返回完成需 ≤ {target} · 整理空间约 {room} · 默认压缩在 {basic}',
-        cfgSave: '保存',
-        cfgSaving: '保存中…',
-        cfgSaved: '已保存，立即生效。',
-        cfgRefused: '保存被拒绝：值无效，或者这个配置被更高优先级的层（例如启动参数里的 --patch）覆盖了。',
-        cfgReadOnly: '当前配置不可写（被更高优先级的层覆盖了），这里只能查看。',
-        cfgDiscard: '放弃修改',
-        cfgOverridden: '已修改',
-        cfgReset: '恢复默认',
-        cfgInvalid: '{field} 的值无效',
-        cfgNoForm: '当前环境没有提供配置表单。可以在 profile 的 cordis.patch.yml 里修改 self-curation-engine 的 curation 配置。当前生效的值：',
-        cfgSummary: '整理阈值 = 窗口 × {pct}%{fixed}',
-        cfgFixed: '（固定 {n}）',
-        group: { basic: '何时整理', room: '黑屋子', protect: '保护与分段', other: '语言、存档与路由', test: '测试用' },
-        f: {
-          enabled: ['启用自整理', '关闭后完全交给默认压缩。'],
-          roomRatio: ['留给整理的比例', '窗口中留给整理对话的比例。0.35 = 1M 窗口留约 367K，约 682K 时开始整理。'],
-          thresholdTokens: ['固定整理阈值', '大于 0 时直接用这个 token 数（仍不超过默认压缩的位置）；0 = 按上面的比例算。'],
-          targetRatio: ['整理目标比例', '返回完成时上下文必须 ≤ 阈值 × 这个比例。'],
-          maxRounds: ['最多轮数', '一轮没完成就先应用标记，再开下一轮；超过这个轮数（或连续两轮没有进展）就放弃。'],
-          maxSteps: ['每轮最多步数', '每轮最多调用模型几次。'],
-          maxRestarts: ['每轮最多清空次数', '整理对话空间用完时清掉往来、保留标记的次数上限。'],
-          maxOutputTokens: ['单次输出上限', '整理对话每次请求的输出上限，会随剩余空间自动收紧。'],
-          minRoomRatio: ['折叠阈值', '整理空间少于窗口的这个比例时，最大的节点只显示开头和结尾，模型可以按编号读全文。'],
-          retryGrowthTokens: ['放弃后的重试间隔', '一次整理放弃后，上下文要再增长这么多才自动重试。'],
-          protectTailTokens: ['保护最近的内容', '最近这么多 tokens 原样保留，不能改动（特别大的单个节点除外）。'],
-          segmentTokens: ['分段大小', '很长的一轮对话按大约这个大小拆成多个分段。'],
-          safetyMarginTokens: ['安全余量', '整理阈值至少比主对话的输入上限低这么多。'],
-          language: ['整理说明的语言', 'auto 跟随最近一条用户消息。'],
-          archive: ['存档原文', '把被概括或省略的原文存成文件，替代文字里写上路径，模型可以用 read/grep 查看。'],
-          provider: ['整理用的 provider', '留空 = 用对话本身的模型（缓存命中最好）。'],
-          model: ['整理用的模型', '留空 = 用对话本身的模型。'],
-          dataDir: ['数据目录', '整理记录和原文存档的位置；留空 = <DSH 目录>/data/self-curation。'],
-          testRoomTokens: ['测试：整理空间', '只用于测试：假装整理对话只剩这么多空间。0 = 关闭。'],
-          testWindowTokens: ['测试：窗口大小', '只用于测试：计算整理空间和折叠时假装窗口是这么大。0 = 关闭。'],
-        },
-      },
-      en: {
-        title: 'Self-curation',
-        guide: 'Let the model curate its own context when it fills up; status and records',
-        button: 'Curate',
-        stateOff: 'Off',
-        statePaused: 'Paused',
-        stateBusy: 'Curating',
-        stateQueued: 'Queued',
-        stateIdle: 'Standing by',
-        stateCold: 'Not loaded',
-        context: 'Context',
-        window: 'window',
-        threshold: 'Curation threshold',
-        target: 'Done at ≤',
-        basic: 'Default compaction',
-        room: 'Room',
-        toThreshold: '{n} until the curation threshold',
-        overThreshold: '{n} over the threshold; curation starts at the next step',
-        noUsage: 'This session has not sent a request yet.',
-        coldNote: 'The session is not loaded (for example after a restart); usage appears after its next request. Records are shown as usual.',
-        progress: 'Round {round} · step {step} · ctx {used}/{window} · {marks} marks · plan → {projected}',
-        progressOpening: 'Opening the curation room…',
-        progressApplying: 'Round {round} ended; applying {marks} marks…',
-        folded: '{n} large nodes folded',
-        queued: 'One curation is queued: it runs before the next step (or when the session is next used, if it is not loaded).',
-        cancelQueued: 'Cancel',
-        curateNext: 'Curate now',
-        curateNextHint: 'When idle, a turn opens for the curation and closes right after it, adding no message; during a task it runs before the next step. Threshold or not, with no size requirement.',
-        pauseLabel: 'Pause automatic curation for this session',
-        pauseHint: 'Only this session; manual curation still works.',
-        cooldown: 'The last curation did not finish (at about {at}). It retries after {grow} more growth; until then the default compaction is the fallback.',
-        disabledNote: 'Self-curation is turned off in the plugin settings (enabled = false).',
-        history: 'Curations in this session',
-        historyAll: 'Recent curations (all sessions)',
-        noHistory: 'No curations yet.',
-        auto: 'auto',
-        manual: 'manual',
-        rounds: '{n} rounds',
-        steps: '{n} steps',
-        outcome: { done: 'Done', 'gave-up': 'Gave up', 'no-room': 'No room', error: 'Error', cancelled: 'Cancelled', 'nothing-curatable': 'Nothing to curate' },
-        end: { done: 'returned done', steps: 'out of steps', restarts: 'cleared too often', 'no-room': 'did not fit', error: 'request failed' },
-        roundTitle: 'Round {n}',
-        roundMeta: '{end} · {steps} steps · cleared {restarts}× · {before} → {after}',
-        foldedList: 'Folded nodes: {list}',
-        applied: 'Applied',
-        failed: 'Not applied',
-        summarize: 'Summary',
-        drop: 'Omitted',
-        viewOriginal: 'View original',
-        showDialogue: 'Show the room dialogue',
-        hideDialogue: 'Hide the room dialogue',
-        instruction: 'Instruction',
-        reasoning: 'Reasoning',
-        results: 'Results',
-        restart: 'Exchanges cleared ({reason}); {marks} marks kept',
-        overflow: 'The provider reported a context overflow',
-        requestError: 'Request failed: {error}',
-        usage: 'Usage: uncached {miss} · cache hits {hit} · output {out}',
-        loading: 'Loading…',
-        retry: 'Retry',
-        close: 'Close',
-        error: 'Error: {error}',
-        disconnected: 'Live connection to the host lost; reconnecting…',
-        archiveTitle: 'Archived original',
-        truncated: '(the file is large; only the first part is shown)',
-        settingsWhere: 'Settings live in this plugin\'s Configure page under Plugins and apply as soon as they are saved.',
-        dataDir: 'Records and archives: {dir}',
-        session: 'Session {id}',
-        cfgTitle: 'Self-curation settings',
-        cfgIntro: 'Saved in the current profile and applied to every session at once, without a restart.',
-        cfgExample: 'Example (1M window, 256K output reserve): curation at about {threshold} · done at ≤ {target} · room about {room} · default compaction at {basic}',
-        cfgSave: 'Save',
-        cfgSaving: 'Saving…',
-        cfgSaved: 'Saved; in effect now.',
-        cfgRefused: 'The save was refused: an invalid value, or a higher-priority layer (such as a --patch overlay) overrides this configuration.',
-        cfgReadOnly: 'This configuration is overridden by a higher-priority layer and cannot be edited here.',
-        cfgDiscard: 'Discard changes',
-        cfgOverridden: 'changed',
-        cfgReset: 'Reset',
-        cfgInvalid: 'Invalid value for {field}',
-        cfgNoForm: 'No settings form is available here. Edit the curation settings of self-curation-engine in the profile\'s cordis.patch.yml. Values in effect:',
-        cfgSummary: 'Curation threshold = window × {pct}%{fixed}',
-        cfgFixed: ' (fixed {n})',
-        group: { basic: 'When to curate', room: 'The room', protect: 'Protection and segments', other: 'Language, archive and route', test: 'Testing' },
-        f: {
-          enabled: ['Enable self-curation', 'Off leaves everything to the default compaction.'],
-          roomRatio: ['Room share', 'Share of the window kept for the curation dialogue. 0.35 keeps about 367K of a 1M window, so curation starts near 682K.'],
-          thresholdTokens: ['Fixed threshold', 'Above 0, use this token count (still capped at the default compaction trigger); 0 uses the share above.'],
-          targetRatio: ['Target ratio', 'Returning done needs the context at or below threshold × this ratio.'],
-          maxRounds: ['Max rounds', 'An unfinished round applies its marks and a new round starts; past this many rounds (or two rounds without progress) the room gives up.'],
-          maxSteps: ['Max steps per round', 'Model calls per round.'],
-          maxRestarts: ['Max clears per round', 'Times a round may clear its exchanges (keeping marks) when it runs out of room.'],
-          maxOutputTokens: ['Output cap', 'Output cap of each room call; it shrinks with the remaining room.'],
-          minRoomRatio: ['Fold threshold', 'When the room is below this share of the window, the largest nodes show only their beginning and end; the model can read them in full by seq.'],
-          retryGrowthTokens: ['Retry after giving up', 'After a room gives up, wait for this much growth before trying again.'],
-          protectTailTokens: ['Protected recent tokens', 'The most recent tokens are kept verbatim (except a single huge node).'],
-          segmentTokens: ['Segment size', 'Long turns are split into segments of about this size.'],
-          safetyMarginTokens: ['Safety margin', 'The threshold stays at least this far below the main input limit.'],
-          language: ['Instruction language', 'auto follows the latest user message.'],
-          archive: ['Archive originals', 'Save the original of every curated range as a file whose path the replacement carries, readable with read/grep.'],
-          provider: ['Room provider', 'Empty = the conversation\'s own model (best cache reuse).'],
-          model: ['Room model', 'Empty = the conversation\'s own model.'],
-          dataDir: ['Data directory', 'Where records and archives go; empty = <DSH home>/data/self-curation.'],
-          testRoomTokens: ['Test: room size', 'Testing only: pretend the room has only this much space. 0 = off.'],
-          testWindowTokens: ['Test: window size', 'Testing only: pretend the window is this size when sizing the room and folding. 0 = off.'],
-        },
-      },
-    }
-
-    function format(text, values) {
-      return String(text).replace(/\{(\w+)\}/g, (_, key) => (values && key in values ? String(values[key]) : `{${key}}`))
-    }
-
-    function fmtTokens(tokens) {
-      if (typeof tokens !== 'number' || !Number.isFinite(tokens)) return '?'
-      const abs = Math.abs(tokens)
-      if (abs >= 1e6) return `${(tokens / 1e6).toFixed(abs >= 1e7 ? 0 : 2)}M`
-      if (abs >= 1e3) return `${(tokens / 1e3).toFixed(abs >= 1e5 ? 0 : 1)}K`
-      return String(Math.round(tokens))
-    }
-
-    function fmtTime(iso, lang) {
-      const date = new Date(iso)
-      if (Number.isNaN(date.getTime())) return ''
-      return date.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-    }
-
-    function fmtDuration(ms) {
-      if (typeof ms !== 'number' || !Number.isFinite(ms)) return ''
-      const seconds = Math.round(ms / 1000)
-      if (seconds < 60) return `${seconds}s`
-      return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
-    }
-
-    function errorText(error) {
-      return error instanceof Error ? error.message : String(error)
-    }
-
-    // ---------------------------------------------------------------- settings model
-    const DEFAULTS = {
-      enabled: true, roomRatio: 0.35, thresholdTokens: 0, targetRatio: 0.6, minRoomRatio: 0.08,
-      protectTailTokens: 16000, segmentTokens: 24000, maxRounds: 6, maxSteps: 16, maxRestarts: 3,
-      maxOutputTokens: 32000, retryGrowthTokens: 32000, safetyMarginTokens: 32768, language: 'auto',
-      archive: true, provider: '', model: '', dataDir: '', testRoomTokens: 0, testWindowTokens: 0,
-    }
-    const FIELDS = [
-      { group: 'basic', key: 'enabled', type: 'boolean' },
-      { group: 'basic', key: 'roomRatio', type: 'number', min: 0.1, max: 0.6, step: 0.01 },
-      { group: 'basic', key: 'thresholdTokens', type: 'integer', min: 0, step: 1000 },
-      { group: 'basic', key: 'targetRatio', type: 'number', min: 0.05, max: 0.95, step: 0.05 },
-      { group: 'room', key: 'maxRounds', type: 'integer', min: 1, step: 1 },
-      { group: 'room', key: 'maxSteps', type: 'integer', min: 1, step: 1 },
-      { group: 'room', key: 'maxRestarts', type: 'integer', min: 0, step: 1 },
-      { group: 'room', key: 'maxOutputTokens', type: 'integer', min: 4096, step: 1024 },
-      { group: 'room', key: 'minRoomRatio', type: 'number', min: 0.02, max: 0.5, step: 0.01 },
-      { group: 'room', key: 'retryGrowthTokens', type: 'integer', min: 0, step: 1000 },
-      { group: 'protect', key: 'protectTailTokens', type: 'integer', min: 0, step: 1000 },
-      { group: 'protect', key: 'segmentTokens', type: 'integer', min: 0, step: 1000 },
-      { group: 'protect', key: 'safetyMarginTokens', type: 'integer', min: 0, step: 1024 },
-      { group: 'other', key: 'language', type: 'select', options: ['auto', 'zh', 'en'] },
-      { group: 'other', key: 'archive', type: 'boolean' },
-      { group: 'other', key: 'provider', type: 'string' },
-      { group: 'other', key: 'model', type: 'string' },
-      { group: 'other', key: 'dataDir', type: 'string' },
-      { group: 'test', key: 'testRoomTokens', type: 'integer', min: 0, step: 1000 },
-      { group: 'test', key: 'testWindowTokens', type: 'integer', min: 0, step: 1000 },
-    ]
-    const GROUPS = ['basic', 'room', 'protect', 'other', 'test']
-
-    /** The plugin's threshold formula, for the example line (1M window, 256K reserve). */
-    function examplePolicy(values) {
-      const window = 1048576
-      const reserve = 256000
-      const basic = Math.floor(Math.min(window * 0.8, window - reserve - 65536))
-      const byRoom = Math.floor(window * (1 - values.roomRatio))
-      let threshold = values.thresholdTokens > 0 ? values.thresholdTokens : byRoom
-      threshold = Math.min(threshold, basic, window - reserve - values.safetyMarginTokens)
-      return { threshold, target: Math.floor(threshold * values.targetRatio), room: window - threshold, basic }
-    }
-
-    /** Parse one draft value; returns { ok, value }. */
-    function parseField(field, raw) {
-      if (field.type === 'boolean') return { ok: typeof raw === 'boolean', value: raw }
-      if (field.type === 'select') return { ok: field.options.includes(raw), value: raw }
-      if (field.type === 'string') return { ok: typeof raw === 'string', value: String(raw).trim() }
-      const text = String(raw).trim()
-      if (text === '') return { ok: false }
-      const value = Number(text)
-      if (!Number.isFinite(value)) return { ok: false }
-      if (field.type === 'integer' && !Number.isInteger(value)) return { ok: false }
-      if (field.min !== undefined && value < field.min) return { ok: false }
-      if (field.max !== undefined && value > field.max) return { ok: false }
-      return { ok: true, value }
-    }
-
-    // ---------------------------------------------------------------- styles
-    const STYLE_ID = 'self-curation-style'
-    const CSS = `
-.scx-panel{display:flex;flex-direction:column;gap:16px;padding:14px 16px 24px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5;box-sizing:border-box;height:100%;overflow:auto}
-.scx-page{display:flex;flex-direction:column;gap:18px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5}
-.scx-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.scx-title{font-size:15px;font-weight:600}
-.scx-badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:11px;font-size:12px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);white-space:nowrap}
-.scx-badge::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-idle-primary)}
-.scx-badge[data-state=idle]::before{background:var(--dsw-alias-state-success-primary)}
-.scx-badge[data-state=busy]::before{background:var(--dsw-alias-brand-primary);animation:scx-pulse 1.2s ease-in-out infinite}
-.scx-badge[data-state=queued]::before{background:var(--dsw-alias-brand-primary)}
-.scx-badge[data-state=paused]::before,.scx-badge[data-state=off]::before{background:var(--dsw-alias-state-warn-primary)}
-@keyframes scx-pulse{0%,100%{opacity:1}50%{opacity:.3}}
-.scx-card{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
-.scx-sub{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}
-.scx-note{font-size:12px;color:var(--dsw-alias-label-secondary)}
-.scx-warn{font-size:12px;color:var(--dsw-alias-state-warn-primary)}
-.scx-err{font-size:12px;color:var(--dsw-alias-state-error-primary)}
-.scx-big{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
-.scx-big small{font-size:12px;font-weight:400;color:var(--dsw-alias-label-secondary);margin-left:4px}
-.scx-bar{position:relative;height:10px;border-radius:5px;background:var(--dsw-alias-bg-layer-2);overflow:visible;margin:6px 0 4px}
-.scx-fill{position:absolute;left:0;top:0;bottom:0;border-radius:5px;background:var(--dsw-alias-brand-primary);opacity:.85}
-.scx-fill[data-over=true]{background:var(--dsw-alias-state-warn-primary)}
-.scx-mark{position:absolute;top:-3px;bottom:-3px;width:2px;border-radius:1px;background:var(--dsw-alias-label-secondary)}
-.scx-mark[data-kind=threshold]{background:var(--dsw-alias-state-warn-primary)}
-.scx-mark[data-kind=target]{background:var(--dsw-alias-state-success-primary)}
-.scx-legend{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.scx-key::before{content:'';display:inline-block;width:2px;height:10px;margin-right:6px;vertical-align:-1px;border-radius:1px}
-.scx-key[data-kind=threshold]::before{background:var(--dsw-alias-state-warn-primary)}
-.scx-key[data-kind=target]::before{background:var(--dsw-alias-state-success-primary)}
-.scx-legend b{font-weight:500;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;text-align:right}
-.scx-row{display:flex;align-items:center;gap:10px}
-.scx-row-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
-.scx-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:28px;padding:0 12px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-primary);font-size:12px;cursor:pointer;white-space:nowrap}
-.scx-btn:hover{background:var(--dsw-alias-bg-layer-2)}
-.scx-btn:disabled{opacity:.5;cursor:default}
-.scx-btn[data-primary=true]{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base)}
-.scx-btn[data-primary=true]:hover{opacity:.9}
-.scx-link{border:none;background:none;padding:0;color:var(--dsw-alias-brand-primary);font-size:12px;cursor:pointer}
-.scx-switch{position:relative;flex:none;width:34px;height:20px;border-radius:10px;border:none;padding:0;cursor:pointer;background:var(--dsw-alias-border-l2);transition:background .15s}
-.scx-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary)}
-.scx-switch::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-bg-base);transition:transform .15s}
-.scx-switch[aria-checked=true]::after{transform:translateX(14px)}
-.scx-switch:disabled{opacity:.5;cursor:default}
-.scx-switch:focus-visible,.scx-btn:focus-visible,.scx-link:focus-visible,.scx-rec-head:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.scx-list{display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;overflow:hidden;background:var(--dsw-alias-bg-layer-1)}
-.scx-rec{border-top:1px solid var(--dsw-alias-border-l1)}
-.scx-rec:first-child{border-top:none}
-.scx-rec-head{display:flex;align-items:center;gap:10px;width:100%;padding:9px 12px;border:none;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.scx-rec-head:hover{background:var(--dsw-alias-bg-layer-2)}
-.scx-rec-body{display:flex;flex-direction:column;gap:12px;padding:4px 12px 12px}
-.scx-chip{flex:none;display:inline-block;padding:0 7px;height:20px;line-height:20px;border-radius:10px;font-size:11px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
-.scx-chip[data-outcome=done]{color:var(--dsw-alias-state-success-primary)}
-.scx-chip[data-outcome=error],.scx-chip[data-outcome=no-room]{color:var(--dsw-alias-state-error-primary)}
-.scx-chip[data-outcome=gave-up]{color:var(--dsw-alias-state-warn-primary)}
-.scx-num{font-variant-numeric:tabular-nums}
-.scx-dim{color:var(--dsw-alias-label-tertiary);font-size:12px}
-.scx-mark-item{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
-.scx-mark-text{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--dsw-alias-label-secondary);max-height:180px;overflow:auto}
-.scx-pre{margin:0;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.5;max-height:360px;overflow:auto}
-.scx-turn{display:flex;flex-direction:column;gap:4px}
-.scx-turn-label{font-size:11px;font-weight:600;color:var(--dsw-alias-label-tertiary);text-transform:uppercase;letter-spacing:.02em}
-.scx-modal-back{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;padding:24px}
-.scx-modal{box-sizing:border-box;width:min(900px,100%);max-height:100%;display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);box-shadow:0 10px 32px rgba(0,0,0,.22)}
-.scx-modal .scx-pre{max-height:none;flex:1;overflow:auto}
-.scx-field{display:grid;grid-template-columns:minmax(0,1fr) 200px;gap:4px 16px;align-items:center;padding:10px 0;border-top:1px solid var(--dsw-alias-border-l1)}
-.scx-field:first-of-type{border-top:none}
-.scx-field-label{font-weight:500;display:flex;align-items:center;gap:8px}
-.scx-field-desc{grid-column:1;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.scx-field-input{grid-column:2;grid-row:1/span 2;display:flex;justify-content:flex-end;align-items:center;gap:8px}
-.scx-input{width:100%;height:30px;box-sizing:border-box;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px}
-.scx-input:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
-.scx-input[data-invalid=true]{border-color:var(--dsw-alias-state-error-primary)}
-.scx-tag{font-size:11px;color:var(--dsw-alias-brand-primary);font-weight:400}
-.scx-group{display:flex;flex-direction:column;padding:4px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
-.scx-group-title{font-size:13px;font-weight:600;margin:4px 0 -4px}
-.scx-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.scx-trigger{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;border:none;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;white-space:nowrap}
-.scx-trigger:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
-.scx-trigger[data-state=busy],.scx-trigger[data-state=queued]{color:var(--dsw-alias-brand-primary)}
-.scx-trigger[data-state=hot]{color:var(--dsw-alias-state-warn-primary)}
-.scx-trigger svg{flex:none}
-`
-
-    function ensureStyle() {
-      if (document.getElementById(STYLE_ID)) return () => undefined
-      const style = document.createElement('style')
-      style.id = STYLE_ID
-      style.setAttribute('data-plugin', PACKAGE)
-      style.textContent = CSS
-      document.head.appendChild(style)
-      return () => style.remove()
-    }
-
-    function Glyph() {
-      return h('svg', { width: 14, height: 14, viewBox: '0 0 36 36', fill: 'none', 'aria-hidden': true },
-        h('rect', { x: 7.5, y: 9, width: 7.5, height: 3.4, rx: 1.7, fill: 'currentColor', opacity: 0.45 }),
-        h('rect', { x: 7.5, y: 16.3, width: 13, height: 3.4, rx: 1.7, fill: 'currentColor', opacity: 0.7 }),
-        h('rect', { x: 7.5, y: 23.6, width: 21, height: 3.4, rx: 1.7, fill: 'currentColor' }),
-        h('path', { d: 'M24.6 18.9C28.3 17.6 29.2 12.5 25.6 10.4', stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round' }),
-        h('path', { d: 'M22.4 10.3L25.6 10.4L24.3 13.2', stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
-    }
-
     // ---------------------------------------------------------------- data
     function createApi(remoteCtx) {
       const remote = () => remoteCtx.remote[NS]
       return {
+        open(sessionId) {
+          remoteCtx.get('uiWorkspace')?.openSession(sessionId)
+        },
         async request(request, signal) {
           const response = await remote().request(request, signal)
           if (!response || response.ok !== true) throw new Error((response && response.error && response.error.message) || 'Remote call failed')
@@ -479,7 +79,7 @@ window.__ModuleLoader__.load({
     /** One live overview per session, shared by every component that shows it. */
     function createStores(api) {
       const stores = new Map()
-      const empty = { data: null, error: null, connected: false }
+      const empty = { data: null, error: null, connected: null }
       function storeOf(sessionId) {
         let store = stores.get(sessionId)
         if (store === undefined) {
@@ -554,459 +154,936 @@ window.__ModuleLoader__.load({
       return useSyncExternalStore(subscribe, snapshot, snapshot)
     }
 
-    function stateOf(data) {
-      if (!data) return 'idle'
-      if (!data.enabled) return 'off'
-      if (data.busy || data.progress) return 'busy'
-      if (data.requested) return 'queued'
-      if (data.paused) return 'paused'
-      if (!data.live) return 'cold'
-      return 'idle'
+    function errorText(error) {
+      return error instanceof Error ? error.message : String(error)
     }
 
-    function stateLabel(t, state) {
-      return { off: t.stateOff, busy: t.stateBusy, queued: t.stateQueued, paused: t.statePaused, cold: t.stateCold, idle: t.stateIdle }[state]
+    function tokens(value) {
+      if (!Number.isFinite(value)) return '—'
+      if (value >= 1e6) return `${+(value / 1e6).toFixed(2)}M`
+      if (value >= 1000) return `${+(value / 1000).toFixed(value >= 1e5 ? 0 : 1)}K`
+      return String(Math.round(value))
     }
 
-    // ---------------------------------------------------------------- shared pieces
-    function Switch({ checked, onChange, disabled, label }) {
-      return h('button', {
-        type: 'button', role: 'switch', className: 'scx-switch', 'aria-checked': checked ? 'true' : 'false',
-        'aria-label': label, disabled, onClick: () => onChange(!checked),
-      })
+    function size(bytes = 0) {
+      if (bytes < 1024 ** 2) return `${Math.ceil(bytes / 1024)} KB`
+      return `${+(bytes / 1024 ** 2).toFixed(1)} MB`
     }
 
-    function UsageBar({ t, tokens, policy }) {
-      const scale = Math.max(policy.roomWindow ?? policy.window, tokens ?? 0, 1)
-      const pct = value => `${Math.max(0, Math.min(100, (value / scale) * 100))}%`
-      const marks = [
-        { kind: 'target', at: policy.target, label: t.target },
-        { kind: 'threshold', at: policy.threshold, label: t.threshold },
-      ]
-      return h('div', null,
-        h('div', { className: 'scx-bar', role: 'img', 'aria-label': `${fmtTokens(tokens)} / ${fmtTokens(scale)}` },
-          h('div', { className: 'scx-fill', 'data-over': tokens >= policy.threshold ? 'true' : 'false', style: { width: pct(tokens ?? 0) } }),
-          marks.map(mark => h('div', { key: mark.kind, className: 'scx-mark', 'data-kind': mark.kind, style: { left: pct(mark.at) }, title: `${mark.label} ${fmtTokens(mark.at)}` }))))
+    function time(value, t) {
+      if (!value || isNaN(new Date(value).getTime())) return ''
+      return new Date(value).toLocaleString(t.locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     }
 
-    function ArchiveModal({ api, t, path, onClose }) {
-      const [state, setState] = useState({ loading: true })
+    const DICT = {
+      zh: {
+        locale: 'zh-CN', title: '自整理上下文', guide: '查看用量、整理上下文，或对照原文还原改动。',
+        button: '整理', buttonOff: '整理 · 关', used: '上下文用量', at: n => `${n} 时整理`, left: n => `还能聊约 ${n} token，之后模型会自己整理一次。`,
+        retry: n => `再聊约 ${n} token，模型会再试一次。`, later: n => `再聊约 ${n} token，模型才会再次整理。`,
+        due: '已到整理线，模型会在下一步开始前整理。', fallback: 'DSH 自带的压缩可能先开始。',
+        cold: '下次发消息后，这里会显示上下文用量。', disabled: '自整理已关闭，由 DSH 自带的压缩处理。',
+        disabledAlone: '自整理已关闭，DSH 自带的压缩也不会自动开始。快满时请输入 /compact。',
+        automatic: '自动整理这个对话', manualOnly: '这个对话不自动整理。',
+        off: n => `这个对话不自动整理。最晚用到约 ${n} 时，由 DSH 自带的压缩处理。`,
+        offAlone: '这个对话不自动整理，DSH 自带的压缩也不会自动开始。快满时请手动整理。',
+        subagent: '子智能体默认只手动整理。可在高级设置里开启自动整理。', follows: '子智能体对话跟随父对话，请到父对话里打开或关闭。',
+        first: '模型会原样保留重要内容，概括或省略其余部分。',
+        try: '先试一次', start: '整理一次', note: '可选要求，例如：保留接口细节', tooLong: '要求最多 2000 个字，请缩短后再整理。', request: '你的要求：',
+        queued: '已排队，这一步结束后整理。', nextUse: '下次使用这个对话时整理。', cancel: '取消',
+        working: '正在整理上下文', short: '整理中', saved: n => `已整理 ${n} 处`, applying: '正在保存改动', stop: '停止', stopping: '正在停止…',
+        keep: '停止后，已整理的部分会保留。', projected: n => `预计整理后约 ${n} token`,
+        modelAsked: '模型申请', notes: '整理要点', pending: '模型已申请答完这轮再整理', cancelRequest: '取消整理', editNotes: '修改要点', addNotes: '补充要点', saveNotes: '保存要点',
+        ask: '申请整理', afterTurn: '答完再整理', beforeStep: '下一步前整理', declined: '未安排', inspect: '查看详情',
+        notesLimit: '请写 1 到 16000 字。', staleNotes: '没能保存。请检查这次整理是否已开始。',
+        requestAt: n => n ? `${n} 起可申请` : '申请不限用量', automaticAt: n => `${n} 自动整理`,
+        waiting: '模型暂时还不能自己申请。加上这个功能会让它把全文重读一遍，所以等这个对话闲置一个多小时，或空闲时整理过一次之后再加。到线自动整理不受影响。',
+        timeline: '存档与整理', savePoint: '存档', newPoint: '保存存档点', savedPoint: '已存档', saveOnly: '只存档，不整理',
+        pointTitle: '标题', pointNotes: '要点（可选）', pointLabel: '要点', emptyPoints: '做完一段工作时，可以存下进度，稍后从这里查看原文。',
+        pointKinds: { user: '手动存档', model: '模型存档', compaction: '压缩前', curation: '整理前' }, readPoint: '查看原文', noText: '这段没有文字消息。',
+        pageBack: '上一页', pageNext: '下一页', older: '更早的记录', history: '最近的整理 · 所有对话', empty: '还没有整理记录。',
+        manual: '手动', auto: '自动', whileIdle: '闲置时', minutes: '分钟', done: '整理完成', nothing: '这次没有需要整理的内容。',
+        stopped: '已停止', cancelled: '已取消', interrupted: '程序退出或插件关闭，整理中断', partial: '没整理到位',
+        unchanged: '没有改动', kept: '保留已整理的部分', more: '对话可以继续。',
+        summarized: n => `概括 ${n} 处`, dropped: n => `省略 ${n} 处`, failed: n => `另有 ${n} 处未改动。`,
+        duration: s => s < 60 ? `用时 ${s} 秒` : `用时 ${Math.floor(s / 60)} 分 ${s % 60} 秒`,
+        details: '查看改动', collapse: '收起', turn: n => `第 ${n} 轮对话`, original: '原文', summary: '概括', omitted: '省略', why: '省略说明',
+        roles: { user: '用户', assistant: '助手', tool: '工具结果', context: '系统注入', checkpoint: '之前的概括', system: '系统提示', developer: '工具变更' },
+        compare: '对照原文', noArchive: '没有可用的存档，原文仍在对话记录里。', truncated: '原文太长，只显示开头部分。',
+        undo: '撤销整次', restore: '还原这一处', restored: '已还原', restoredRow: '已还原一处原文。', restoreCut: '还原中断了，可以再试一次。', undone: '打开撤销后的对话',
+        undoTitle: '撤销这次整理？', restoreTitle: '还原这段原文？',
+        newSession: '会新建一个对话，保留原来的消息角色和后续对话。原对话不变。',
+        asUser: '原文会以一条用户消息的形式放回当前对话，取代整理后的文字。',
+        laterCount: n => `之后的 ${n} 次整理也会一起撤销。`,
+        reread: n => `如果缓存还在、模型和线路没变，下次请求要重新读约 ${n} token。`, noReread: '如果缓存还在、模型和线路没变，下次请求不用重读。',
+        hold: '还原后会超过整理线，自动整理会等上下文再增长一些。',
+        compact: '还原后会超过 DSH 的压缩线。下次发消息时，DSH 会立即概括上下文。',
+        reason: { unloaded: '请先打开这个对话，发一条消息后再试。', busy: '对话正在进行，等它结束后再试。', superseded: '这段内容后来又被整理过。请先撤销后来的整理。', missing: '找不到对应的对话记录，无法还原。', done: '已还原，无需再操作。' },
+        storage: '所有对话的存档', unlimited: '不限', full: '存档已满。整理会继续，新原文只留在对话记录里。请提高上限或清空存档。',
+        nothingLeft: '只剩整理记录，已经没有原文副本。',
+        clear: '清空存档', clearTitle: '清空所有对话的存档？',
+        loss: '所有对话的原文副本和整理过程会被删除，无法恢复。以后不能再从这里对照原文，模型也不能从存档读回。',
+        remains: '对话记录不变。整理时间、改动位置等少量信息仍会占用空间。', cleared: '存档已清空，原文仍在对话记录里。',
+        warning: '注意', path: '设置 → 运行增强 → 缓存与上下文',
+        mode: '订阅插件可能先压缩。请将「压缩决策模式」改为「保守」。',
+        idle: '订阅插件可能在闲置时压缩。请关闭「缓存到期前顺手压缩」。',
+        other: name => `${name} 也会压缩上下文。请在「插件」里停用它，避免重复压缩。`,
+        images: (count, used, limit) => `${count} 张图片约 ${used}，超过 ${limit}，模型可能看不到部分图片。请调高上限并保存。`,
+        imagePath: '设置 → 订阅服务 → ChatGPT → 增强功能 → 请求图片上限',
+        updated: '插件已更新。请重启 DSH，再刷新页面。',
+        loading: '正在读取…', close: '关闭', refresh: '刷新', reconnect: '连接断开，正在重连…', unavailable: '暂时无法读取整理状态。',
+        settings: '自整理设置', change: '修改设置', where: '要改设置，点下面「包含的组件」里的「自整理上下文」。', intro: '保存后对所有对话生效。',
+        save: '保存', saving: '保存中…', savedConfig: '已保存', discard: '放弃修改', reset: '恢复默认',
+        refused: '保存失败。请检查数值或刷新后重试。', readOnly: '当前配置只能查看。', invalid: '请检查：',
+        range: (min, max) => `请输入 ${min} 到 ${max} 之间的数值。`, least: n => `请输入不小于 ${n} 的整数。`, lessMargin: '额外预留太大，没有给整理留出空间，请调小。',
+        advanced: '高级', example: '示例（1M 上下文）', threshold: n => `上下文用到 ${n} 时整理`,
+        fixed: n => `按固定值 ${n} token 触发，优先于百分比`, actual: n => `实际在约 ${n} token 时整理。`,
+        from: n => `按自动整理线的比例算，约 ${n} token 起可申请。`, unrestricted: '不限用量。到自动整理线的 60% 时提醒模型。',
+        rooms: ['继续整理', '直接放行'],
+        capacity: (room, basic) => `留给整理 ${room} token · DSH 默认压缩：${basic}`,
+        noSpace: '当前设置没有为整理留出空间。', own: '对话自己的模型', custom: '指定模型', provider: '提供方 ID', model: '模型 ID',
+        conversations: {
+          all: ['所有对话', '不想自动整理的，在那个对话的整理面板顶部单独关。'],
+          chosen: ['只整理我打开的对话', '在对话里点输入框旁的「整理」，打开面板顶部的开关。也可以输入 /curate on。'],
+          none: ['关闭', '整个插件停用，压缩交给 DSH。'],
+        },
+        languages: ['跟随对话', '中文', '英文'], times: '次', rounds: '轮',
+        fields: {
+          conversations: ['自动整理哪些对话'], roomRatio: ['什么时候自动整理'],
+          modelRequests: ['模型可以主动整理', '只在开着自动整理的对话里生效。关闭后，新对话不提供申请工具。'],
+          idleCuration: ['闲置时先整理', n => `闲置满 ${n} 分钟、上下文又很大时，先整理一次。之后接着聊就不用重读全文；如果不再聊，这次就白花了。`],
+          idleRatio: ['上下文到多大才整理', (p, n) => `自动整理线的 ${p}%，约 ${n} token。`],
+          idleMinutes: ['闲置多久后整理', '从最后一次请求开始计时。重启后不补做。'],
+          requestRatio: ['模型可以从多少开始申请'], roomFull: ['整理空间用完时', '两种方式都保留已做的改动。继续整理会清掉整理时的往来；直接放行会回到对话。'],
+          archiveLimitMB: ['存档空间上限', '所有对话共用，0 表示不限。'], model: ['整理用的模型', '默认沿用对话的模型和缓存。'],
+          thresholdTokens: ['固定整理线', '设为 0 时按百分比计算。'], subagents: ['自动整理子智能体对话', '跟随父对话：父对话自动整理时才整理。'], archive: ['存档原文', '关闭后，新原文只保留在对话记录里。'],
+          language: ['整理指令语言'], protectTailTokens: ['另外保留最近多少内容', '最新的提问和还没读过的工具结果默认保留，单条特别长的消息除外。'],
+          segmentTokens: ['长对话分段大小', '把过长的一轮对话分成小段，便于单独整理。'], minRoomRatio: ['空间不足时折叠长消息', '剩余空间低于这个比例时，模型先看首尾，按需读全文。'],
+          maxRounds: ['最多整理几轮', '一轮没整理完，先保留已做的改动再继续。'], maxSteps: ['每轮最多请求模型几次'],
+          maxRestarts: ['每轮最多腾出几次空间', '空间用完时清除整理过程，保留已做的改动。'], maxOutputTokens: ['每次请求的输出上限'],
+          retryGrowthTokens: ['再增加多少才整理', '整理后等上下文增长再自动整理或接受模型申请。手动整理不受影响。'], safetyMarginTokens: ['额外预留空间', '至少提前这么多开始整理，避免达到输入上限。'],
+          dataDir: ['数据目录', '留空使用 DSH 默认位置。改目录不会搬走旧记录。'],
+        },
+      },
+      en: {
+        locale: 'en-US', title: 'Self-curation', guide: 'Check context usage, curate now, or review and undo changes.',
+        button: 'Curate', buttonOff: 'Curate · off', used: 'Context used', at: n => `Curate at ${n}`, left: n => `About ${n} tokens left before the model curates this conversation.`,
+        retry: n => `The model will try again after about ${n} more tokens.`, later: n => `Automatic curation will wait for about ${n} more tokens.`,
+        due: 'The model will curate before the next step.', fallback: 'DSH may compact the context first.',
+        cold: 'Usage will appear after your next message.', disabled: 'Self-curation is off. DSH handles compaction.',
+        disabledAlone: 'Self-curation is off, and DSH will not compact by itself either. Type /compact before the conversation fills up.',
+        automatic: 'Auto-curate this conversation', manualOnly: 'This conversation is not curated automatically.',
+        off: n => `This conversation is not curated automatically. DSH will compact it at about ${n} tokens at the latest.`,
+        offAlone: 'This conversation is not curated automatically, and DSH will not compact it either. Curate it yourself before it fills up.',
+        subagent: 'Subagents only curate on request. Enable automatic curation in Advanced.', follows: 'A subagent goes along with the conversation that started it. Turn it on or off there.',
+        first: 'The model keeps important details as written and summarizes or omits the rest.',
+        try: 'Try it now', start: 'Curate now', note: 'Optional, e.g. keep API details', tooLong: 'Shorten your request to 2,000 characters or fewer.', request: 'Your request: ',
+        queued: 'Queued for the end of this step.', nextUse: 'Queued for the next time you use this conversation.', cancel: 'Cancel',
+        working: 'Curating context', short: 'Curating', saved: n => `${n} ${n === 1 ? 'change' : 'changes'}`, applying: 'Saving changes', stop: 'Stop', stopping: 'Stopping…',
+        keep: 'Stopping keeps changes made so far.', projected: n => `Estimated size: ${n} tokens`,
+        modelAsked: 'Model request', notes: 'Curation notes', pending: 'The model requested curation after this turn', cancelRequest: 'Cancel curation', editNotes: 'Edit notes', addNotes: 'Add notes', saveNotes: 'Save notes',
+        ask: 'Request curation', afterTurn: 'After this turn', beforeStep: 'Before the next step', declined: 'Not scheduled', inspect: 'Inspect',
+        notesLimit: 'Enter 1 to 16,000 characters.', staleNotes: 'Could not save. Check whether curation has already started.',
+        requestAt: n => n ? `Requests from ${n}` : 'No request minimum', automaticAt: n => `Automatic at ${n}`,
+        waiting: 'The model can’t request curation yet. Adding the tool now would make it reread the whole conversation. It will get the tool after a little over an hour of inactivity or a curation while idle. Automatic curation still works.',
+        timeline: 'Checkpoints and curations', savePoint: 'Save', newPoint: 'Save checkpoint', savedPoint: 'Checkpoint saved', saveOnly: 'Save only, without curating',
+        pointTitle: 'Title', pointNotes: 'Notes (optional)', pointLabel: 'Notes', emptyPoints: 'Save your progress at a milestone, then return here to read the originals.',
+        pointKinds: { user: 'Manual checkpoint', model: 'Model checkpoint', compaction: 'Before compaction', curation: 'Before curation' }, readPoint: 'Read originals', noText: 'No text messages in this passage.',
+        pageBack: 'Previous page', pageNext: 'Next page', older: 'Older entries', history: 'Recent curations · All conversations', empty: 'No curations yet.',
+        manual: 'Manual', auto: 'Automatic', whileIdle: 'While idle', minutes: 'min', done: 'Curated', nothing: 'Nothing needed curating this time.',
+        stopped: 'Stopped', cancelled: 'Cancelled', interrupted: 'DSH or the plugin stopped during curation', partial: 'Curation incomplete',
+        unchanged: 'No changes', kept: 'Changes kept', more: 'You can keep chatting.',
+        summarized: n => `${n} summarized`, dropped: n => `${n} omitted`, failed: n => `Could not apply ${n} more.`, duration: s => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`,
+        details: 'Review changes', collapse: 'Collapse', turn: n => `Turn ${n}`, original: 'Original', summary: 'Summary', omitted: 'Omitted', why: 'Reason for omission',
+        roles: { user: 'User', assistant: 'Assistant', tool: 'Tool result', context: 'Added by the system', checkpoint: 'Earlier summary', system: 'System prompt', developer: 'Tool update' },
+        compare: 'Compare with original', noArchive: 'No archive available. The original is still in the conversation log.', truncated: 'Showing only the beginning of this long original.',
+        undo: 'Undo curation', restore: 'Restore this passage', restored: 'Restored', restoredRow: 'One passage was restored.', restoreCut: 'The restore was cut off. You can try again.', undone: 'Open restored conversation',
+        undoTitle: 'Undo this curation?', restoreTitle: 'Restore this passage?',
+        newSession: 'A new conversation will keep the original roles and later messages. This conversation stays unchanged.',
+        asUser: 'The original text will replace the curated passage as one user message in this conversation.',
+        laterCount: n => `This also undoes ${n} later ${n === 1 ? 'curation' : 'curations'}.`,
+        reread: n => `If the cache is still available and the model and provider stay the same, the next request will reread about ${n} tokens.`,
+        noReread: 'If the cache is still available and the model and provider stay the same, nothing needs to be reread.',
+        hold: 'This exceeds the curation threshold. Automatic curation will wait for more messages.',
+        compact: 'This exceeds the DSH compaction threshold. DSH will summarize the context on your next message.',
+        reason: { unloaded: 'Open this conversation and send a message first.', busy: 'Wait for this conversation to finish running.', superseded: 'This passage has been curated again. Undo the later curation first.', missing: 'The original conversation record is unavailable.', done: 'Already restored.' },
+        storage: 'Archives · All conversations', unlimited: 'Unlimited', full: 'Archives are full. Curation continues, but new originals stay only in the conversation log. Increase the limit or clear archives.',
+        nothingLeft: 'Only curation records are left, no copies of the originals.',
+        clear: 'Clear archives', clearTitle: 'Clear archives for all conversations?',
+        loss: 'This permanently deletes archived originals and curation transcripts. You will lose comparisons here and the model will lose access to those copies.',
+        remains: 'Conversation logs stay intact. Dates and change locations will still take up some space.', cleared: 'Archive cleared. Originals remain in the conversation log.',
+        warning: 'Attention', path: 'Settings → Agent runtime → Cache and context',
+        mode: 'The subscription plugin may compact first. Set Compaction decision mode to Conservative.',
+        idle: 'The subscription plugin may compact while idle. Turn off Compact before cache expires.',
+        other: name => `${name} also compacts context. Disable it in Plugins to avoid duplicate compaction.`,
+        images: (count, used, limit) => `${count} images use about ${used}, exceeding ${limit}. The model may miss images. Raise the limit and save.`,
+        imagePath: 'Settings → Subscriptions → ChatGPT → Enhancements → Request image limit',
+        updated: 'The plugin was updated. Restart DSH, then reload this page.',
+        loading: 'Loading…', close: 'Close', refresh: 'Refresh', reconnect: 'Connection lost. Reconnecting…', unavailable: 'Curation status is unavailable.',
+        settings: 'Self-curation settings', change: 'Change settings', where: 'To change settings, select Self-curation under Components below.', intro: 'Applies to all conversations when saved.',
+        save: 'Save', saving: 'Saving…', savedConfig: 'Saved', discard: 'Discard changes', reset: 'Reset', refused: 'Could not save. Check the values or refresh and try again.',
+        readOnly: 'These settings are read-only.', invalid: 'Check: ',
+        range: (min, max) => `Enter a value from ${min} to ${max}.`, least: n => `Enter a whole number of at least ${n}.`, lessMargin: 'This leaves no room for curation. Enter a smaller value.',
+        advanced: 'Advanced', example: 'Example (1M context)', threshold: n => `Curate at ${n} of context`,
+        fixed: n => `Fixed trigger of ${n} tokens overrides this percentage`, actual: n => `Curation starts at about ${n} tokens.`,
+        from: n => `A share of the automatic threshold. Requests start at about ${n} tokens.`, unrestricted: 'No minimum. Remind the model at 60% of the automatic threshold.',
+        rooms: ['Continue curating', 'Return to chat'],
+        capacity: (room, basic) => `${room} tokens for curation · DSH compaction: ${basic}`,
+        noSpace: 'These settings leave no room for curation.', own: 'Conversation model', custom: 'Custom model', provider: 'Provider ID', model: 'Model ID',
+        conversations: {
+          all: ['All conversations', 'To leave one out, turn it off at the top of its Curate panel.'],
+          chosen: ['Only the ones I turn on', 'To turn one on, select Curate next to the message box and use the switch at the top of the panel, or type /curate on.'],
+          none: ['Off', 'The whole plugin is off. Compaction is left to DSH.'],
+        },
+        languages: ['Follow conversation', '中文', 'English'], times: 'times', rounds: 'rounds',
+        fields: {
+          conversations: ['Curate automatically'], roomRatio: ['When to curate automatically'],
+          modelRequests: ['Let the model request curation', 'Only in conversations with automatic curation on. Turn this off to omit the tool from new conversations.'],
+          idleCuration: ['Curate while idle', n => `After ${n} minutes of inactivity, curate a large context once. That saves rereading the full conversation when you return. If you don’t return, the extra call is wasted.`],
+          idleRatio: ['Minimum context size', (p, n) => `${p}% of the automatic threshold, about ${n} tokens.`],
+          idleMinutes: ['Idle delay', 'Measured from the last request. Missed runs are not made up after a restart.'],
+          requestRatio: ['When the model can ask'], roomFull: ['When curation space runs out', 'Both keep changes. Continue clears the working dialogue; return goes straight back to chat.'],
+          archiveLimitMB: ['Archive limit', 'Shared across conversations. Set to 0 for no limit.'], model: ['Curation model', 'Use the same model by default to reuse cached context.'],
+          thresholdTokens: ['Fixed trigger', 'Set to 0 to use the percentage.'], subagents: ['Auto-curate subagent conversations', 'Only when the conversation that started them is curated automatically.'], archive: ['Archive originals', 'When off, new originals stay only in the conversation log.'],
+          language: ['Instruction language'], protectTailTokens: ['Extra recent content to keep', 'The latest question and unread tool results are kept by default, except for unusually large messages.'],
+          segmentTokens: ['Passage size', 'Split long turns into passages the model can curate individually.'], minRoomRatio: ['Fold long messages', 'Below this much free space, show the ends first. The model can read more on demand.'],
+          maxRounds: ['Maximum rounds', 'Keep changes between rounds of an unfinished curation.'], maxSteps: ['Model calls per round'],
+          maxRestarts: ['Maximum resets per round', 'If space runs out, discard working notes but keep changes.'], maxOutputTokens: ['Output limit per call'],
+          retryGrowthTokens: ['Growth before curating again', 'Wait for this much growth before automatic or model-requested curation. Manual curation is always available.'], safetyMarginTokens: ['Extra headroom', 'Start at least this far below the input limit.'],
+          dataDir: ['Data directory', 'Leave empty for the DSH default. Existing records do not move.'],
+        },
+      },
+    }
+
+    // DSH makes a chat item of every command. Those that show nothing here (`switched`, `engineCommand`) leave no gap either.
+    function ensureStyle() {
+      const style = document.createElement('style')
+      style.dataset.plugin = PACKAGE
+      style.textContent = `
+.scx-panel,.scx-page,.scx-chat,.scx-dialog{color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:1.55;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.scx-panel{box-sizing:border-box;height:100%;overflow:auto;padding:2px 20px 24px;container-type:inline-size}
+.scx-section{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);padding:18px 0}
+.scx-section+.scx-section,.scx-entry+.scx-entry,.scx-field+.scx-field{border-top:1px solid var(--dsw-alias-border-l1)}
+.scx-row,.scx-between,.scx-inline{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.scx-between{justify-content:space-between}
+.scx-inline{gap:6px}
+.scx-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.scx-label{font-weight:550}
+.scx-note,.scx-chat{color:var(--dsw-alias-label-secondary);font-size:var(--dsh-content-font-size-secondary,13px)}
+.scx-error{color:var(--dsw-alias-state-error-primary)}
+.scx-warn{color:var(--dsw-alias-state-warn-primary)}
+.scx-usage{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
+.scx-usage strong{font-size:1.75em;line-height:1.18;font-weight:550}
+.scx-bar{position:relative;height:7px;background:var(--dsw-alias-interactive-bg-active);border-radius:8px;margin:4px 0}
+.scx-fill{height:100%;border-radius:inherit;background:var(--dsw-alias-link)}
+.scx-tick{position:absolute;top:-3px;height:13px;width:2px;background:var(--dsw-alias-label-primary);border-radius:1px}
+.scx-key{display:inline-block;background:var(--dsw-alias-label-primary);width:3px;height:11px;border-radius:2px}
+.scx-tick[data-line=request],.scx-key[data-line=request]{background:var(--dsw-alias-state-warn-primary);width:3px}
+.scx-notes{font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);padding:8px;resize:vertical;width:100%;box-sizing:border-box;min-height:7em}
+.scx-box,.scx-warning{padding:12px 14px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-interactive-bg-hover)}
+.scx-warning{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 8%,transparent);font-size:var(--dsh-content-font-size-secondary,13px)}
+.scx-warning .scx-note{margin-top:4px;font-size:.94em}
+.scx-link,.scx-disclosure,.scx-trigger{font:inherit;line-height:inherit;color:inherit;background:none;border:0;padding:0;text-align:start;cursor:pointer;border-radius:var(--dsw-radius-sm)}
+.scx-link{color:color-mix(in srgb,var(--dsw-alias-link) 78%,var(--dsw-alias-label-primary));font-size:var(--dsh-content-font-size-secondary,13px)}
+.scx-link:hover{text-decoration:underline}
+.scx-disclosure,.scx-trigger{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.scx-disclosure{padding:4px 0;overflow-wrap:anywhere;white-space:pre-line}
+.scx-disclosure:hover,.scx-trigger:hover{color:var(--dsw-alias-label-primary)}
+.scx-disclosure svg,.scx-trigger svg{flex:none}
+.scx-trigger{height:28px;padding:0 8px;font-size:13px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.scx-trigger:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.scx-trigger[data-state=busy]{color:var(--dsw-alias-link)}
+.scx-trigger[data-state=hot]{color:var(--dsw-alias-state-warn-primary)}
+.scx-chat{padding:2px 0;width:100%;box-sizing:border-box}
+[data-chat-node-key*=commandswitch-],[data-chat-node-key*=commandsave-],[data-chat-node-key*=commandcurate-]{margin-top:0!important}
+.scx-result{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.scx-result>.scx-disclosure{flex:0 1 auto}
+.scx-summary{gap:2px;flex:1}
+.scx-panel .scx-disclosure{width:100%}
+.scx-panel .scx-disclosure>span:first-child{align-self:flex-start;margin-top:6px;flex:none}
+.scx-result .scx-inline{flex-wrap:nowrap}
+.scx-entry{padding:12px 0}
+.scx-timeline{border-inline-start:1px solid var(--dsw-alias-border-l1);margin-inline-start:4px;padding-inline-start:15px;display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+.scx-point{position:relative;gap:5px}
+.scx-point:before{content:'';position:absolute;inset-inline-start:-20px;top:6px;width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary);outline:2px solid var(--dsw-alias-bg-primary)}
+.scx-point[data-kind=curation]:before{background:var(--dsw-alias-label-primary)}
+.scx-originals .scx-passage{max-height:55vh}
+.scx-passage{white-space:pre-wrap;max-height:14em;overflow:auto}
+.scx-pending .scx-passage{max-height:13.2em}
+.scx-message+.scx-message{margin-top:1em}
+.scx-compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:16px}
+.scx-compare>.scx-stack{align-content:start}
+.scx-compare .scx-passage{max-height:50vh;background:var(--dsw-alias-interactive-bg-hover);padding:12px;border-radius:var(--dsw-radius-sm)}
+.scx-dialog[role=dialog]{width:min(460px,100%);max-height:100%}
+.scx-dialog.scx-wide[role=dialog]{width:min(920px,100%)}
+.scx-scroll{overflow:auto}
+.scx-page{container-type:inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.scx-group{padding:0 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md)}
+.scx-field{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:14px 0}
+.scx-field .scx-inline{flex-wrap:nowrap}
+.scx-field>.scx-stack{gap:3px}
+.scx-field input{min-width:0}
+.scx-number{width:108px}
+.scx-field select{background:var(--dsw-alias-bg-layer-1);color:inherit;border:1px solid var(--dsw-alias-border-l2);padding:7px 9px;border-radius:var(--dsw-radius-sm);font:inherit;max-width:100%}
+.scx-controls{flex:none;max-width:100%;display:grid;justify-items:end;gap:6px}
+.scx-panel summary,.scx-page summary{cursor:pointer}
+.scx-panel details[open]>summary,.scx-page details[open]>summary{margin-bottom:10px}
+@container(max-width:460px){.scx-field:not([data-toggle=true]){align-items:start;flex-direction:column}.scx-controls{justify-items:start}}
+@container(max-width:310px){.scx-section{padding:14px 0;gap:10px}.scx-usage strong{font-size:1.5em}.scx-box,.scx-warning{padding:10px}}
+`
+      document.head.appendChild(style)
+      return () => style.remove()
+    }
+
+    const div = (className, ...children) => h('div', { className }, ...children)
+    const note = (...children) => div('scx-note', ...children)
+    /** Text that scrolls on its own can be reached and scrolled with the keyboard. */
+    const passage = (label, ...children) => h('div', { className: 'scx-passage', role: 'region', 'aria-label': label, tabIndex: 0 }, ...children)
+    const link = (text, onClick) => h('button', { type: 'button', className: 'scx-link', onClick }, text)
+    const icon = (Icon, size = 16) => h(Icon, { size, 'aria-hidden': true })
+    const delta = (from, to) => `${tokens(from)} → ${tokens(to)}`
+
+    // Abort on close or session change; never show the previous passage while a new one loads.
+    function useRequest(api, request) {
+      const [result, setResult] = useState({})
+      const key = JSON.stringify(request)
       useEffect(() => {
         const controller = new AbortController()
-        api.request({ action: 'archive', path }, controller.signal)
-          .then(value => setState({ value }), error => { if (!controller.signal.aborted) setState({ error: errorText(error) }) })
+        api.request(JSON.parse(key), controller.signal).then(
+          value => setResult({ key, value }),
+          error => { if (!controller.signal.aborted) setResult({ key, error: errorText(error) }) })
         return () => controller.abort()
-      }, [api, path])
-      useEffect(() => {
-        const onKey = (event) => { if (event.key === 'Escape') onClose() }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-      }, [onClose])
-      return createPortal(h('div', { className: 'scx-modal-back', onClick: onClose },
-        h('div', { className: 'scx-modal', role: 'dialog', 'aria-label': t.archiveTitle, onClick: event => event.stopPropagation() },
-          h('div', { className: 'scx-head' },
-            h('div', { className: 'scx-row-main' }, h('div', { className: 'scx-title' }, t.archiveTitle), h('div', { className: 'scx-dim' }, path)),
-            h('button', { type: 'button', className: 'scx-btn', onClick: onClose }, t.close)),
-          state.loading ? h('div', { className: 'scx-note' }, t.loading)
-            : state.error ? h('div', { className: 'scx-err' }, format(t.error, { error: state.error }))
-              : h(React.Fragment, null,
-                state.value.truncated ? h('div', { className: 'scx-warn' }, t.truncated) : null,
-                h('pre', { className: 'scx-pre' }, state.value.text)))), document.body)
+      }, [api, key])
+      return result.key === key ? result : {}
     }
 
-    function MarkItem({ t, mark, onOpen, failed }) {
-      return h('div', { className: 'scx-mark-item' },
-        h('div', { className: 'scx-row' },
-          h('span', { className: 'scx-chip' }, mark.action === 'summarize' ? t.summarize : t.drop),
-          h('span', { className: 'scx-num' }, `seq ${mark.spanLow}–${mark.spanHigh}`),
-          h('span', { className: 'scx-dim scx-num' }, `${fmtTokens(mark.rangeTokens)} → ${fmtTokens(mark.replacementTokens)}`),
-          h('span', { style: { flex: 1 } }),
-          mark.archive ? h('button', { type: 'button', className: 'scx-link', onClick: () => onOpen(mark.archive) }, t.viewOriginal) : null),
-        mark.text ? h('div', { className: 'scx-mark-text' }, mark.text) : null,
-        failed ? h('div', { className: 'scx-err' }, mark.error) : null)
-    }
-
-    function Transcript({ t, entries }) {
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-        entries.map((entry, index) => {
-          switch (entry.role) {
-            case 'instruction':
-              return h('div', { key: index, className: 'scx-turn' }, h('div', { className: 'scx-turn-label' }, t.instruction), h('pre', { className: 'scx-pre' }, entry.text))
-            case 'assistant':
-              return h('div', { key: index, className: 'scx-turn' },
-                h('div', { className: 'scx-turn-label' }, `${t.button} · ${entry.step}`),
-                entry.reasoning ? h('details', null, h('summary', { className: 'scx-dim' }, t.reasoning), h('pre', { className: 'scx-pre' }, entry.reasoning)) : null,
-                h('pre', { className: 'scx-pre' }, entry.text || (entry.calls || []).map(call => `${call.name}(${call.arguments})`).join('\n') || '—'))
-            case 'results':
-              return h('div', { key: index, className: 'scx-turn' }, h('div', { className: 'scx-turn-label' }, t.results), h('pre', { className: 'scx-pre' }, entry.text))
-            case 'restart':
-              return h('div', { key: index, className: 'scx-warn' }, format(t.restart, { reason: entry.reason, marks: entry.marks }))
-            case 'overflow':
-              return h('div', { key: index, className: 'scx-warn' }, t.overflow)
-            case 'error':
-              return h('div', { key: index, className: 'scx-err' }, format(t.requestError, { error: entry.error }))
-            default:
-              return null
-          }
-        }))
-    }
-
-    function sumUsage(usage) {
-      return { miss: usage?.inputTokens ?? 0, hit: usage?.cacheReadTokens ?? 0, out: usage?.outputTokens ?? 0 }
-    }
-
-    function RecordDetail({ api, t, summary, onOpen }) {
-      const [state, setState] = useState({ loading: true })
-      const [dialogue, setDialogue] = useState({})
-      useEffect(() => {
-        const controller = new AbortController()
-        api.request({ action: 'record', sessionId: summary.sessionId, id: summary.id }, controller.signal)
-          .then(value => setState({ value }), error => { if (!controller.signal.aborted) setState({ error: errorText(error) }) })
-        return () => controller.abort()
-      }, [api, summary.sessionId, summary.id])
-      if (state.loading) return h('div', { className: 'scx-note' }, t.loading)
-      if (state.error) return h('div', { className: 'scx-err' }, format(t.error, { error: state.error }))
-      const record = state.value
-      const usage = sumUsage(record.usage)
-      return h('div', { className: 'scx-rec-body' },
-        h('div', { className: 'scx-dim' }, `${record.route?.provider ?? ''}/${record.route?.model ?? ''} · ${format(t.usage, { miss: fmtTokens(usage.miss), hit: fmtTokens(usage.hit), out: fmtTokens(usage.out) })}`),
-        record.error ? h('div', { className: 'scx-err' }, record.error) : null,
-        (record.rounds || []).map(round => h('div', { key: round.round, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-          h('div', { className: 'scx-sub' }, `${format(t.roundTitle, { n: round.round })} · ${format(t.roundMeta, { end: t.end[round.end] ?? round.end, steps: round.steps, restarts: round.restarts, before: fmtTokens(round.before), after: fmtTokens(round.after) })}`),
-          round.error ? h('div', { className: 'scx-err' }, format(t.requestError, { error: round.error })) : null,
-          (round.folded || []).length > 0 ? h('div', { className: 'scx-dim' }, format(t.foldedList, { list: round.folded.map(info => `seq ${info.seq} (${fmtTokens(info.tokens)})`).join(', ') })) : null,
-          (round.applied || []).length > 0 ? h('div', { className: 'scx-turn' }, h('div', { className: 'scx-turn-label' }, `${t.applied} · ${round.applied.length}`),
-            round.applied.map((mark, index) => h(MarkItem, { key: index, t, mark, onOpen }))) : null,
-          (round.failed || []).length > 0 ? h('div', { className: 'scx-turn' }, h('div', { className: 'scx-turn-label' }, `${t.failed} · ${round.failed.length}`),
-            round.failed.map((mark, index) => h(MarkItem, { key: index, t, mark, onOpen, failed: true }))) : null,
-          h('div', null, h('button', { type: 'button', className: 'scx-link', onClick: () => setDialogue(open => ({ ...open, [round.round]: !open[round.round] })) },
-            dialogue[round.round] ? t.hideDialogue : t.showDialogue)),
-          dialogue[round.round] ? h(Transcript, { t, entries: round.transcript || [] }) : null)))
-    }
-
-    function RecordRow({ api, t, lang, summary, showSession, onOpen }) {
-      const [open, setOpen] = useState(false)
-      return h('div', { className: 'scx-rec' },
-        h('button', { type: 'button', className: 'scx-rec-head', 'aria-expanded': open ? 'true' : 'false', onClick: () => setOpen(!open) },
-          h('span', { className: 'scx-chip', 'data-outcome': summary.outcome }, t.outcome[summary.outcome] ?? summary.outcome),
-          h('div', { className: 'scx-row-main' },
-            h('div', { className: 'scx-num' }, `${fmtTokens(summary.before)} → ${fmtTokens(summary.after)}`),
-            h('div', { className: 'scx-dim' }, [
-              fmtTime(summary.startedAt, lang),
-              summary.trigger === 'manual' ? t.manual : t.auto,
-              format(t.rounds, { n: summary.rounds }),
-              format(t.steps, { n: summary.steps }),
-              fmtDuration(summary.durationMs),
-              showSession ? format(t.session, { id: String(summary.sessionId).slice(-8) }) : null,
-            ].filter(Boolean).join(' · '))),
-          h('span', { className: 'scx-dim' }, open ? '▾' : '▸')),
-        open ? h(RecordDetail, { api, t, summary, onOpen }) : null)
-    }
-
-    function RecordList({ api, t, lang, records, showSession }) {
-      const [archive, setArchive] = useState(null)
-      const close = useCallback(() => setArchive(null), [])
-      if (!records || records.length === 0) return h('div', { className: 'scx-note' }, t.noHistory)
-      return h(React.Fragment, null,
-        h('div', { className: 'scx-list' }, records.map(summary => h(RecordRow, { key: summary.id, api, t, lang, summary, showSession, onOpen: setArchive }))),
-        archive ? h(ArchiveModal, { api, t, path: archive, onClose: close }) : null)
-    }
-
-    // ---------------------------------------------------------------- session panel
-    function SessionPanel({ api, stores, useLocale, sessionId }) {
-      const { t, lang } = useLocale()
-      const { data, error, connected } = useOverview(stores, sessionId)
+    function useAction() {
       const [busy, setBusy] = useState(false)
-      const [actionError, setActionError] = useState(null)
-      const act = async (request) => {
+      const [error, setError] = useState('')
+      async function run(work) {
         setBusy(true)
-        setActionError(null)
-        try {
-          stores.put(sessionId, await api.request(request))
-        } catch (failure) {
-          setActionError(errorText(failure))
-        } finally {
-          setBusy(false)
-        }
+        setError('')
+        try { await work() } catch (failure) { setError(errorText(failure)) } finally { setBusy(false) }
       }
-      if (!data) {
-        return h('div', { className: 'scx-panel' },
-          h('div', { className: 'scx-title' }, t.title),
-          error ? h('div', { className: 'scx-err' }, format(t.error, { error })) : h('div', { className: 'scx-note' }, t.loading))
+      return { busy, run, error: error && h('div', { role: 'alert', className: 'scx-error' }, error) }
+    }
+
+    function Progress({ app, t, sessionId, progress: p, chat }) {
+      const { busy, run, error } = useAction()
+      const stop = () => run(async () => app.stores.put(sessionId, await app.api.request({ action: 'stop', sessionId })))
+      const status = p.stopping ? t.stopping : p.phase === 'applying' ? t.applying : t.working
+      return div(chat ? 'scx-row' : 'scx-stack scx-box',
+        div(chat ? 'scx-row' : 'scx-between',
+          h('span', { className: 'scx-inline', role: 'status' }, h(StateDot, { state: 'ongoing' }),
+            [status, p.marks > 0 && t.saved(p.marks)].filter(Boolean).join(' · ')),
+          h(Button, { variant: 'outline', size: 'sm', onClick: stop, disabled: busy || p.stopping }, t.stop)),
+        !chat && p.projected != null && note(t.projected(tokens(p.projected))),
+        !chat && p.note && note(t.request, p.note), note(t.keep), error)
+    }
+
+    function Confirm({ t, title, confirm, onClose, onConfirm, warning, children }) {
+      const { busy, run, error } = useAction()
+      return h(Modal, {
+        open: true, title, tone: warning ? 'warning' : undefined, closeLabel: t.close,
+        className: 'scx-dialog', contentClassName: 'scx-scroll', onClose: () => { if (!busy) onClose() },
+        footer: h(React.Fragment, null,
+          h(Button, { disabled: busy, onClick: onClose, 'data-modal-autofocus': true }, confirm ? t.cancel : t.close),
+          confirm && h(Button, { variant: 'primary', disabled: busy, onClick: () => run(onConfirm) }, confirm)),
+      }, div('scx-stack', children, error))
+    }
+
+    function RestoreDialog({ app, t, summary, mark, onClose, onRestored }) {
+      const { sessionId, id } = summary
+      const undo = mark === undefined
+      const params = undo ? { sessionId, id } : { sessionId, id, mark }
+      const { value: preview, error } = useRequest(app.api, { action: 'restore-preview', ...params })
+      const restore = async () => {
+        const result = await app.api.request({ action: 'restore', ...params })
+        if (!result.sessionId) throw new Error(t.reason[result.reason] ?? t.reason.missing)
+        onClose()
+        onRestored?.()
+        if (undo) app.api.open(result.sessionId)
+        // Do not let an overview failure invite a second restore after a successful write.
+        app.api.request({ action: 'overview', sessionId }).then(data => app.stores.put(sessionId, data), () => {})
       }
-      const state = stateOf(data)
-      const policy = data.policy
-      const progress = data.progress
-      const tokens = data.tokens
-      return h('div', { className: 'scx-panel' },
-        h('div', { className: 'scx-head' },
-          h('div', { className: 'scx-title' }, t.title),
-          h('span', { className: 'scx-badge', 'data-state': state }, stateLabel(t, state))),
-        !data.enabled ? h('div', { className: 'scx-warn' }, t.disabledNote) : null,
-        error && !connected ? h('div', { className: 'scx-warn' }, t.disconnected) : null,
-        h('div', { className: 'scx-card' },
-          h('div', { className: 'scx-sub' }, t.context),
-          policy && typeof tokens === 'number'
-            ? h(React.Fragment, null,
-              h('div', { className: 'scx-big' }, fmtTokens(tokens), h('small', null, `/ ${fmtTokens(policy.window)} ${t.window}`)),
-              h(UsageBar, { t, tokens, policy }),
-              h('div', { className: 'scx-legend' },
-                h('span', { className: 'scx-key', 'data-kind': 'threshold' }, t.threshold), h('b', null, fmtTokens(policy.threshold)),
-                h('span', { className: 'scx-key', 'data-kind': 'target' }, t.target), h('b', null, fmtTokens(policy.target)),
-                h('span', null, t.room), h('b', null, fmtTokens((policy.roomWindow ?? policy.window) - policy.threshold)),
-                h('span', null, t.basic), h('b', null, fmtTokens(policy.basicThreshold))),
-              h('div', { className: tokens >= policy.threshold ? 'scx-warn' : 'scx-note' },
-                tokens >= policy.threshold
-                  ? format(t.overThreshold, { n: fmtTokens(tokens - policy.threshold) })
-                  : format(t.toThreshold, { n: fmtTokens(policy.threshold - tokens) })),
-              data.route ? h('div', { className: 'scx-dim' }, `${data.route.provider}/${data.route.model}`) : null)
-            : h('div', { className: 'scx-note' }, data.live ? (data.policyError ? format(t.error, { error: data.policyError }) : t.noUsage) : t.coldNote)),
-        progress ? h('div', { className: 'scx-card' },
-          h('div', { className: 'scx-sub' }, t.stateBusy),
-          h('div', { className: 'scx-num' },
-            progress.phase === 'opening' ? t.progressOpening
-              : progress.phase === 'applying' ? format(t.progressApplying, { round: progress.round, marks: progress.marks ?? 0 })
-                : format(t.progress, { round: progress.round, step: progress.step ?? 0, used: fmtTokens(progress.used), window: fmtTokens(progress.window), marks: progress.marks ?? 0, projected: fmtTokens(progress.projected) })),
-          progress.folded ? h('div', { className: 'scx-dim' }, format(t.folded, { n: progress.folded })) : null) : null,
-        data.requested && !progress ? h('div', { className: 'scx-card' },
-          h('div', { className: 'scx-row' },
-            h('div', { className: 'scx-row-main' }, h('div', { className: 'scx-note' }, t.queued)),
-            h('button', { type: 'button', className: 'scx-btn', disabled: busy, onClick: () => act({ action: 'curate', sessionId, cancel: true }) }, t.cancelQueued))) : null,
-        data.failedAt && !progress ? h('div', { className: 'scx-warn' }, format(t.cooldown, { at: fmtTokens(data.failedAt), grow: fmtTokens(data.config.retryGrowthTokens) })) : null,
-        h('div', { className: 'scx-card' },
-          h('div', { className: 'scx-row' },
-            h('div', { className: 'scx-row-main' }, h('div', null, t.curateNext), h('div', { className: 'scx-dim' }, t.curateNextHint)),
-            h('button', { type: 'button', className: 'scx-btn', 'data-primary': 'true', disabled: busy || !data.enabled || data.busy || data.requested, onClick: () => act({ action: 'curate', sessionId }) }, t.button)),
-          h('div', { className: 'scx-row' },
-            h('div', { className: 'scx-row-main' }, h('div', null, t.pauseLabel), h('div', { className: 'scx-dim' }, t.pauseHint)),
-            h(Switch, { checked: !!data.paused, disabled: busy || !data.enabled, label: t.pauseLabel, onChange: value => act({ action: 'session', sessionId, paused: value }) })),
-          actionError ? h('div', { className: 'scx-err' }, format(t.error, { error: actionError })) : null),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-          h('div', { className: 'scx-sub' }, t.history),
-          h(RecordList, { api, t, lang, records: data.history })),
-        h('div', { className: 'scx-dim' }, t.settingsWhere),
-        h('div', { className: 'scx-dim' }, format(t.dataDir, { dir: data.dataDir })))
+      const warning = preview?.overCompaction ? t.compact : preview?.overThreshold ? t.hold : null
+      return h(Confirm, { t, title: undo ? t.undoTitle : t.restoreTitle, warning: !!warning, onClose,
+        confirm: preview?.possible && (undo ? t.undo : t.restore), onConfirm: restore },
+        error ? div('scx-error', error) : !preview ? note(t.loading) : !preview.possible ? t.reason[preview.reason] ?? t.reason.missing :
+          h(React.Fragment, null,
+            div('', undo ? t.newSession : t.asUser),
+            undo && preview.laterCurations > 0 && div('scx-label', t.laterCount(preview.laterCurations)),
+            div('scx-label', `${delta(preview.tokensNow, preview.tokensAfter)} tokens`),
+            note(preview.rereadTokens > 0 ? t.reread(tokens(preview.rereadTokens)) : t.noReread), warning && div('scx-warning', warning)))
     }
 
-    // ---------------------------------------------------------------- composer button
-    function ComposerButton({ stores, useLocale, sessionId, openTab }) {
-      const { t } = useLocale()
-      const { data } = useOverview(stores, sessionId)
-      const state = stateOf(data)
-      let text = t.button
-      let tone = state
-      if (state === 'busy') text = data.progress && data.progress.round ? `${t.stateBusy} ${data.progress.round}` : t.stateBusy
-      else if (state === 'queued') text = t.stateQueued
-      else if (state === 'paused' || state === 'off') text = `${t.button} · ${stateLabel(t, state)}`
-      else if (data && data.policy && typeof data.tokens === 'number') {
-        const pct = Math.round((data.tokens / data.policy.threshold) * 100)
-        text = `${t.button} ${pct}%`
-        if (pct >= 90) tone = 'hot'
+    function Original({ app, t, mark, onClose }) {
+      const { value, error } = useRequest(app.api, { action: 'archive', path: mark.archive })
+      return h(Modal, { open: true, title: t.compare, closeLabel: t.close, onClose, className: 'scx-dialog scx-wide', contentClassName: 'scx-scroll' },
+        div('scx-compare',
+          div('scx-stack', div('scx-label', t.original),
+            error ? note(t.noArchive) : !value ? note(t.loading) : passage(t.original, value.messages.map(({ role, text }, index) =>
+              h('div', { key: index, className: 'scx-message' }, note(t.roles[role]), text))), value?.truncated && note(t.truncated)),
+          div('scx-stack', div('scx-label', mark.action !== 'drop' ? t.summary : t.why), passage(mark.action !== 'drop' ? t.summary : t.why, mark.text || t.omitted))))
+    }
+
+    function Passage({ app, t, summary, mark, index, onRestored }) {
+      const [dialog, setDialog] = useState(null)
+      const close = () => setDialog(null)
+      const { firstTurn, lastTurn, from, opening } = mark.origin ?? {}
+      const turn = firstTurn && t.turn(lastTurn > firstTurn ? `${firstTurn}–${lastTurn}` : firstTurn)
+      const archived = mark.archive && !summary.cleared
+      return div('scx-entry scx-stack',
+        div('scx-between', div('scx-label', [turn, time(from, t)].filter(Boolean).join(' · ')), note(delta(mark.rangeTokens, mark.replacementTokens))),
+        opening && note(opening),
+        !summary.cleared && div('scx-passage', h('span', { className: 'scx-label' }, mark.action !== 'drop' ? t.summary : t.omitted), mark.text && ` · ${mark.text}`),
+        mark.facts && note(mark.facts),
+        !archived && !summary.cleared && note(t.noArchive),
+        div('scx-row', archived ? link(t.compare, () => setDialog('compare')) : mark.replacementSeq != null && link(t.readPoint, () => setDialog('originals')),
+          mark.restored ? note(t.restored) : link(t.restore, () => setDialog('restore'))),
+        dialog === 'compare' && h(Original, { app, t, mark, onClose: close }),
+        dialog === 'originals' && h(LogOriginals, { app, t, sessionId: summary.sessionId, seq: mark.replacementSeq, close }),
+        dialog === 'restore' && h(RestoreDialog, { app, t, summary, mark: index, onClose: close, onRestored }))
+    }
+
+    function Changes({ app, t, summary, onRestored }) {
+      const { value, error } = useRequest(app.api, { action: 'record', sessionId: summary.sessionId, id: summary.id })
+      if (!value) return error ? div('scx-error', error) : note(t.loading)
+      // The restore API indexes writes, not their chronological display order.
+      const entries = value.rounds.flatMap(round => round.applied ?? []).map((mark, index) => ({ mark, index }))
+      entries.sort((a, b) => a.mark.spanLow - b.mark.spanLow)
+      return div('scx-box',
+        value.note && note(t.request, value.note), value.cleared && note(t.cleared),
+        value.notes && div('scx-stack', div('scx-label', t.notes), passage(t.notes, value.notes)),
+        summary.failed > 0 && note(t.failed(summary.failed)),
+        entries.map(({ mark, index }) => h(Passage, { key: index, app, t, summary: value, mark, index, onRestored })))
+    }
+
+    function RecordRow({ app, t, summary: s, chat, onRestored, point }) {
+      const [open, setOpen] = useState(false)
+      const [undo, setUndo] = useState(false)
+      const toggle = useRef(null)
+      // The button that was pressed is gone after a restore.
+      const restored = () => { setTimeout(() => toggle.current?.focus()); onRestored?.() }
+      const changed = s.summarized + s.dropped > 0
+      const nothing = !changed && ['done', 'nothing-curatable'].includes(s.outcome)
+      const partial = ['error', 'gave-up', 'no-room'].includes(s.outcome)
+      const title = nothing ? t.nothing : partial ? t.partial : (t[s.outcome] ?? t.done)
+      const details = changed ? [delta(s.before, s.after), s.summarized > 0 && t.summarized(s.summarized),
+        s.dropped > 0 && t.dropped(s.dropped), t.duration(Math.max(1, Math.round(s.durationMs / 1000)))] : !nothing && [t.unchanged]
+      const kept = changed && ['stopped', 'cancelled', 'interrupted'].includes(s.outcome) && t.kept
+      const text = [title, kept, ...(details || []), partial && t.more].filter(Boolean).join(' · ')
+      const undoLink = changed && (s.undone ? link(t.undone, () => app.api.open(s.undone.sessionId)) : link(t.undo, () => setUndo(true)))
+      const label = !chat && changed ? h('span', { className: 'scx-stack scx-summary' },
+        h('span', { className: 'scx-label' }, `${title} · ${details[0]}`),
+        h('span', { className: 'scx-note' }, [...details.slice(1), kept, partial && t.more].filter(Boolean).join(' · '))) : text
+      const status = partial || s.outcome === 'interrupted' ? 'warning' : s.outcome === 'done' && changed ? 'done' : 'idle'
+      return div(chat ? 'scx-chat scx-stack' : 'scx-stack',
+        !chat && div('scx-between', note([point && `#${point.number}`, time(s.startedAt, t), s.trigger === 'model' ? t.modelAsked : s.trigger === 'manual' ? t.manual : s.trigger === 'idle' ? t.whileIdle : t.auto].filter(Boolean).join(' · ')), undoLink),
+        div('scx-result',
+          changed || s.notes || point ? h('button', { ref: toggle, className: 'scx-disclosure', type: 'button', title: open ? t.collapse : changed ? t.details : t.notes, 'aria-expanded': open, onClick: () => setOpen(!open) },
+            h(StateDot, { state: status }), label, icon(open ? Down : Right, 14)) : div('scx-inline', h(StateDot, { state: status }), text),
+          chat && undoLink),
+        point?.opening && note(point.opening),
+        open && point && h(PointDetails, { app, t, sessionId: s.sessionId, point, omitNotes: !!s.notes }),
+        open && h(Changes, { key: `${s.cleared}:${s.restored}`, app, t, summary: s, onRestored: restored }),
+        undo && h(RestoreDialog, { app, t, summary: s, onClose: () => setUndo(false), onRestored }))
+    }
+
+    function nextTrigger(data) {
+      if (!data?.automatic || !data.policy) return null
+      return Math.max(data.policy.threshold, data.holdUntil ?? 0)
+    }
+
+    /** Who keeps this conversation from filling up, and how full it is. */
+    function Usage({ app, t, sessionId, data }) {
+      const { busy, run, error } = useAction()
+      const { policy, tokens: used, progress, history, enabled, subagent } = data
+      const choose = automatic => run(async () => app.stores.put(sessionId, await app.api.request({ action: 'session', sessionId, automatic })))
+      const next = nextTrigger(data)
+      const known = policy && Number.isFinite(used)
+      const active = known && next && !progress && !data.requested
+      const showRequests = !!next && !subagent && data.config.modelRequests
+      const lines = next ? [
+        ...(showRequests ? [['request', policy.requestAt, t.requestAt(policy.requestAt && tokens(policy.requestAt))]] : []),
+        ['auto', next, t.automaticAt(tokens(next))],
+      ] : []
+      const retry = ['error', 'gave-up', 'no-room'].includes(history[0]?.outcome)
+      let hint
+      if (!enabled) hint = policy && !policy.compactsAt ? t.disabledAlone : t.disabled
+      else if (subagent && !data.config.subagents) hint = t.subagent
+      else if (!data.automatic) hint = !policy ? t.manualOnly : policy.compactsAt ? t.off(tokens(policy.compactsAt)) : t.offAlone
+      else if (active) {
+        const left = tokens(next - used)
+        hint = used >= next ? t.due : next > policy.threshold ? (retry ? t.retry(left) : t.later(left)) : t.left(left)
+        if (policy.compactsAt && next > policy.compactsAt) hint += ` ${t.fallback}`
       }
-      return h('button', {
-        type: 'button', className: 'scx-trigger', 'data-state': tone, title: t.title,
-        onClick: openTab,
-      }, h(Glyph), text)
+      return div('scx-section',
+        enabled && !subagent && div('scx-between', div('scx-label', t.automatic),
+          h(Switch, { label: t.automatic, checked: data.automatic, disabled: busy, onChange: choose })),
+        error,
+        enabled && subagent && data.config.subagents && note(t.follows),
+        div('scx-between', div('scx-label', t.used), known && note(`${Math.round(used / policy.window * 100)}%`)),
+        known ? h(React.Fragment, null,
+          div('scx-usage', h('strong', null, tokens(used)), note(`/ ${tokens(policy.window)} tokens`)),
+          h('div', { className: 'scx-bar' },
+            h('div', { className: 'scx-fill', style: { width: `${Math.min(100, used / policy.window * 100)}%` } }),
+            lines.map(([key, count, label]) => h('span', { key, className: 'scx-tick', 'data-line': key, title: label, style: { left: `${Math.min(100, count / policy.window * 100)}%` } }))),
+          !!lines.length && div('scx-between scx-note', lines.map(([key, , label]) => h('span', { key, className: 'scx-inline' }, h('i', { className: 'scx-key', 'data-line': key }), label))),
+          showRequests && data.toolPending && note(t.waiting))
+          : note(data.policyError ? t.unavailable : t.cold),
+        hint && note(hint),
+        !enabled && div('', link(t.change, app.openSettings)))
     }
 
-    // ---------------------------------------------------------------- configuration page
-    function fieldValue(values, key) {
-      return values && values[key] !== undefined ? values[key] : DEFAULTS[key]
+    function Warnings({ t, warnings, full }) {
+      const mode = warnings.some(w => w.code === 'subscription-mode')
+      const idle = warnings.some(w => w.code === 'subscription-idle')
+      const image = warnings.find(w => w.code === 'image-limit')
+      const others = warnings.filter(w => w.code === 'other-compactor')
+      if (!mode && !idle && !image && !full && !others.length) return null
+      return div('scx-section',
+        div('scx-inline scx-label', h('span', { className: 'scx-inline scx-warn' }, icon(Warning)), t.warning),
+        (mode || idle) && div('scx-warning', mode && div('', t.mode), idle && div('', t.idle), note(t.path)),
+        image && div('scx-warning', t.images(image.images, size(image.bytes), size(image.limitBytes)), note(t.imagePath)),
+        others.map(w => h('div', { key: w.plugin, className: 'scx-warning' }, t.other(w.plugin))),
+        full && div('scx-warning', t.full))
     }
 
-    function ConfigFields({ t, values, draft, setDraft, user, disabled, onReset }) {
-      return GROUPS.map(group => h('div', { key: group, style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-        h('div', { className: 'scx-group-title' }, t.group[group]),
-        h('div', { className: 'scx-group' }, FIELDS.filter(field => field.group === group).map((field) => {
-          const [label, description] = t.f[field.key]
-          const current = field.key in draft ? draft[field.key] : fieldValue(values, field.key)
-          const parsed = parseField(field, current)
-          const overridden = user !== undefined && user !== null && Object.prototype.hasOwnProperty.call(user, field.key)
-          const set = value => setDraft(previous => ({ ...previous, [field.key]: value }))
-          let input
-          if (field.type === 'boolean') {
-            input = h(Switch, { checked: !!current, disabled, label, onChange: set })
-          } else if (field.type === 'select') {
-            input = h('select', { className: 'scx-input', value: current, disabled, onChange: event => set(event.target.value), 'aria-label': label },
-              field.options.map(option => h('option', { key: option, value: option }, option)))
-          } else {
-            input = h('input', {
-              className: 'scx-input', type: field.type === 'string' ? 'text' : 'number', value: String(current ?? ''), disabled,
-              step: field.step, min: field.min, max: field.max, 'data-invalid': parsed.ok ? 'false' : 'true', 'aria-label': label,
-              onChange: event => set(event.target.value),
-            })
-          }
-          return h('div', { key: field.key, className: 'scx-field' },
-            h('div', { className: 'scx-field-label' }, label, overridden ? h('span', { className: 'scx-tag' }, t.cfgOverridden) : null,
-              overridden && onReset ? h('button', { type: 'button', className: 'scx-link', disabled, onClick: () => onReset(field.key) }, t.cfgReset) : null),
-            h('div', { className: 'scx-field-desc' }, t === DICT.en ? `${description} (${field.key})` : `${description}（${field.key}）`),
-            h('div', { className: 'scx-field-input' }, input))
-        }))))
+    function Storage({ t, app, storage, busy }) {
+      const [clear, setClear] = useState(false)
+      const confirm = async () => {
+        await app.api.request({ action: 'storage-clear' })
+        setClear(false)
+      }
+      return div('scx-section',
+        div('scx-inline scx-label', icon(Archive), t.storage),
+        div('scx-between', note(`${size(storage.bytes)} / ${storage.limitBytes ? size(storage.limitBytes) : t.unlimited}`),
+          h(Button, { size: 'sm', variant: 'outline', disabled: busy || !storage.originals, onClick: () => setClear(true) }, t.clear)),
+        storage.bytes > 0 && !storage.originals && note(t.nothingLeft),
+        div('', link(t.change, app.openSettings)),
+        clear && h(Confirm, { t, title: t.clearTitle, confirm: t.clear, warning: true, onConfirm: confirm, onClose: () => setClear(false) },
+          div('', t.loss), note(t.remains)))
     }
 
-    function ConfigForm({ t, form }) {
-      const snap = form.state
-      const [draft, setDraft] = useState({})
-      const [status, setStatus] = useState(null)
+    function Pending({ app, t, sessionId, request, cancel, cancelling }) {
+      const [draft, setDraft] = useState(null)
+      const { busy, run, error } = useAction()
+      const invalid = draft !== null && (!draft.trim() || draft.length > 16000)
+      const save = () => run(async () => {
+        const data = await app.api.request({ action: 'notes', sessionId, turn: request.turn, notes: draft.trim() })
+        app.stores.put(sessionId, data)
+        setDraft(null)
+      })
+      return div('scx-section', div('scx-label', t.pending),
+        draft === null ? request.notes && div('scx-box scx-pending', div('scx-label', t.pointLabel), passage(t.notes, request.notes)) : h('textarea', {
+          className: 'scx-notes', 'aria-label': t.notes, value: draft, rows: 6, autoFocus: true, disabled: busy, onChange: e => setDraft(e.target.value),
+        }), invalid && div('scx-error', t.notesLimit), error && div('scx-error', t.staleNotes),
+        div('scx-row', draft === null ? link(request.notes ? t.editNotes : t.addNotes, () => setDraft(request.notes)) : h(React.Fragment, null,
+          h(Button, { variant: 'primary', size: 'sm', disabled: busy || invalid, onClick: save }, t.saveNotes), link(t.discard, () => setDraft(null))),
+        h(Button, { size: 'sm', variant: 'outline', disabled: busy || cancelling, onClick: cancel }, t.cancelRequest)))
+    }
+
+    function LogOriginals({ app, t, sessionId, number, seq, close }) {
+      const [pages, setPages] = useState([{ start: 0, offset: 0 }])
+      const lang = t.locale.startsWith('zh') ? 'zh' : 'en'
+      const { value, error } = useRequest(app.api, { action: 'originals', sessionId, number, seq, lang, ...pages.at(-1) })
+      return h(Modal, { open: true, title: `${t.original} · ${number ? `#${number}` : `seq ${seq}`}`, closeLabel: t.close, onClose: close,
+        className: 'scx-dialog scx-wide', contentClassName: 'scx-scroll', footer: div('scx-row',
+          h(Button, { size: 'sm', disabled: pages.length <= 1, onClick: () => setPages(pages.slice(0, -1)) }, t.pageBack),
+          note(String(pages.length)), h(Button, { size: 'sm', disabled: !value?.next, onClick: () => setPages([...pages, value.next]) }, t.pageNext)) },
+      error ? div('scx-error', error) : !value ? note(t.loading) : !value.messages.length ? note(t.noText) : div('scx-originals', passage(t.original,
+        value.messages.map(m => h('div', { key: m.seq, className: 'scx-message' }, note(`${m.label} · ${time(m.time, t)} · seq ${m.seq}`), m.text)))))
+    }
+
+    function PointDetails({ app, t, sessionId, point, omitNotes }) {
+      const [reading, setReading] = useState(false)
+      const { value, error } = useRequest(app.api, { action: 'checkpoint', sessionId, number: point.number })
+      const facts = point.facts?.[t.locale.startsWith('zh') ? 'zh' : 'en']
+      return div('scx-stack', error && note(error), !omitNotes && value?.notes && div('scx-box', div('scx-label', t.pointLabel), passage(t.notes, value.notes)),
+        facts && note(facts), point.count > 0 && div('', link(t.readPoint, () => setReading(true))),
+        reading && h(LogOriginals, { app, t, sessionId, number: point.number, close: () => setReading(false) }))
+    }
+
+    function PointRow({ app, t, sessionId, point }) {
+      const [open, setOpen] = useState(false)
+      const label = t.pointKinds[point.kind]
+      const title = point.title || point.opening || label
+      return div('scx-stack', note([`#${point.number}`, time(point.time, t), title !== label && label, point.bytes && size(point.bytes)].filter(Boolean).join(' · ')),
+        h('button', { type: 'button', className: 'scx-disclosure', 'aria-expanded': open, onClick: () => setOpen(!open) },
+          h('span', { className: 'scx-label' }, title), icon(open ? Down : Right, 14)),
+        open && h(PointDetails, { app, t, sessionId, point }))
+    }
+
+    function Timeline({ app, t, sessionId, data }) {
+      const [past, setPast] = useState([])
+      useEffect(() => { setPast([]) }, [data.timeline?.points[0]?.commandId])
       const [saving, setSaving] = useState(false)
-      if (!snap || snap.status === 'loading') return h('div', { className: 'scx-note' }, t.loading)
-      if (snap.status !== 'ready') return h('div', { className: 'scx-warn' }, t.cfgReadOnly)
-      const values = (snap.value && snap.value.curation) || {}
-      const user = snap.user && typeof snap.user === 'object' ? snap.user.curation : undefined
-      const merged = {}
+      const [title, setTitle] = useState('')
+      const [notes, setNotes] = useState('')
+      const action = useAction()
+      const points = [data.timeline, ...past].flatMap(p => p?.points ?? [])
+      const history = [data, ...past].flatMap(p => p.history ?? [])
+      const records = new Map(history.map(s => [s.commandId, s]))
+      const more = (past.at(-1) ?? data.timeline)?.more
+      const rows = points.map(point => {
+        const summary = records.get(point.commandId)
+        records.delete(point.commandId)
+        return { point, summary, key: point.commandId, at: point.time }
+      })
+      for (const s of records.values()) if (!more || Date.parse(s.startedAt) >= rows.at(-1)?.at) rows.push({ summary: s, key: s.id, at: Date.parse(s.startedAt) })
+      rows.sort((a, b) => b.at - a.at)
+      const save = () => action.run(async () => {
+        const result = await app.api.request({ action: 'save', sessionId, title, notes })
+        app.stores.put(sessionId, result)
+        setSaving(false); setTitle(''); setNotes('')
+      })
+      const older = () => action.run(async () => setPast([...past, await app.api.request({ action: 'timeline', sessionId, offset: points.length })]))
+      return div('scx-section', div('scx-between', div('scx-label', t.timeline), data.live && !saving && h(Button, { size: 'sm', variant: 'outline', onClick: () => setSaving(true) }, t.newPoint)),
+        saving && div('scx-stack', h(Input, { value: title, maxLength: 80, placeholder: t.pointTitle, 'aria-label': t.pointTitle, autoFocus: true, onChange: e => setTitle(e.target.value) }),
+          h('textarea', { className: 'scx-notes', rows: 4, maxLength: 16000, value: notes, 'aria-label': t.pointNotes, placeholder: t.pointNotes, onChange: e => setNotes(e.target.value) }),
+          div('scx-row', h(Button, { size: 'sm', variant: 'primary', disabled: !title.trim() || action.busy, onClick: save }, t.savePoint), link(t.cancel, () => setSaving(false)))),
+        action.error, !rows.length && !saving && note(t.emptyPoints),
+        !!rows.length && div('scx-timeline', rows.map(({ point, summary, key }) => key !== data.progress?.commandId && h('div', { key, className: 'scx-point scx-stack', 'data-kind': summary ? 'curation' : point.kind },
+          summary ? h(RecordRow, { app, t, summary, point }) : h(PointRow, { app, t, sessionId, point })))),
+        more && h(Button, { size: 'sm', variant: 'outline', disabled: action.busy, onClick: older }, t.older))
+    }
+
+    function SessionPanel({ app, sessionId }) {
+      const t = app.useLocale()
+      const { data, error, connected } = useOverview(app.stores, sessionId)
+      const [request, setRequest] = useState('')
+      const [empty, setEmpty] = useState(false)
+      const action = useAction()
+      if (!data) return div('scx-panel', div('scx-section', error ? t.unavailable : t.loading))
+      if (data.version !== VERSION) return div('scx-panel', div('scx-section', t.updated))
+      const { progress, requested, enabled, storage } = data
+      const tooLong = request.trim().length > 2000
+      const last = data.history.find(s => !progress || s.commandId !== progress.commandId)
+      const act = (name, args) => action.run(async () => {
+        const value = await app.api.request({ action: name, sessionId, ...args })
+        app.stores.put(sessionId, value)
+        if (name === 'curate') { setRequest(''); setEmpty(value.when === 'now' && value.tokens == null) }
+      })
+      return div('scx-panel',
+        connected === false && note(t.reconnect),
+        h(Usage, { app, t, sessionId, data }),
+        progress && div('scx-section', h(Progress, { app, t, sessionId, progress })),
+        !progress && requested && (data.modelRequest?.when === 'turn_end'
+          ? h(Pending, { key: `${sessionId}:${data.modelRequest.turn}`, app, t, sessionId, request: data.modelRequest, cancelling: action.busy, cancel: () => act('stop') })
+          : div('scx-section', div('scx-between', data.live ? t.queued : t.nextUse,
+            h(Button, { size: 'sm', variant: 'outline', disabled: action.busy, onClick: () => act('stop') }, t.cancel)), data.note && note(t.request, data.note))),
+        h(Warnings, { t, warnings: data.coexist?.warnings ?? [], full: storage?.full }),
+        enabled && ((!progress && !requested) || action.error || (empty && data.tokens == null)) && div('scx-section',
+          !progress && !requested && h(React.Fragment, null,
+            !last && div('', t.first),
+            h(Input, { value: request, 'aria-invalid': tooLong, placeholder: t.note, 'aria-label': t.note, disabled: action.busy, onChange: e => setRequest(e.target.value) }),
+            tooLong && div('scx-error', t.tooLong),
+            div('scx-row', h(Button, { variant: 'primary', onClick: () => act('curate', { note: request.trim() }), disabled: action.busy || data.busy || tooLong }, last ? t.start : t.try))),
+          empty && data.tokens == null && note(t.nothing), action.error),
+        h(Timeline, { key: sessionId, app, t, sessionId, data }),
+        storage && h(Storage, { app, t, storage, busy: data.busy }))
+    }
+
+    function ComposerButton({ app, sessionId, open }) {
+      const t = app.useLocale()
+      const { data } = useOverview(app.stores, sessionId)
+      const next = nextTrigger(data)
+      const near = next && data.tokens >= next * 0.9
+      const warn = data?.coexist?.warnings.length || data?.storage?.full
+      const busy = !!data?.progress
+      const outdated = data && data.version !== VERSION
+      const off = data && !outdated && !data.automatic
+      const text = busy ? t.short : off ? t.buttonOff : t.button
+      const hint = outdated ? `${t.title} · ${t.updated}` : busy ? t.working : warn ? `${t.title} · ${t.warning}` : off ? `${t.title} · ${data.enabled ? t.manualOnly : t.conversations.none[0]}` : next && data.tokens != null ? `${t.title} · ${tokens(data.tokens)} / ${tokens(data.policy.window)} · ${t.at(tokens(next))}` : t.title
+      return h('button', { type: 'button', className: 'scx-trigger', title: hint, 'aria-label': hint,
+        'data-state': busy ? 'busy' : (near || warn) ? 'hot' : 'idle', onClick: open },
+      busy ? h(StateDot, { state: 'ongoing' }) : icon(warn ? Warning : Layers), text)
+    }
+
+    // DSH folds ordinary engine commands into the turn process. Project just these
+    // runs at turn level, leaving user commands (including /curate status) in place.
+    const CHAT_KIND = 'self-curation'
+    const engineCommand = id => typeof id === 'string' && id.startsWith('curate-')
+    /** Internal switch and checkpoint records belong in the panel, not in chat. */
+    const switched = id => typeof id === 'string' && /^(?:switch|save)-/.test(id)
+    const chatDefinition = {
+      kind: CHAT_KIND, target: 'chat',
+      match(event) {
+        if (event.type !== 'command/run' && event.type !== 'command/done') return null
+        const id = event.data.commandId
+        if (!engineCommand(id)) return null
+        if (event.type === 'command/done') return { id, role: 'update' }
+        return event.data.name === 'curate' ? { id, role: 'start' } : null
+      },
+      start: (_, { event }) => ({ commandId: event.data.commandId, seq: event.seq, outcome: null }),
+      update: ({ state }, { event }) => ({ ...state, outcome: event.data }),
+      buildViewNode({ state, key, id, start }) {
+        if (!state) return null
+        return { key, id, kind: CHAT_KIND, target: 'chat', groupTree: 'turn', anchorSeq: state.seq,
+          location: start?.location ?? { kind: 'unresolved' }, visibility: 'visible', data: state }
+      },
+    }
+
+    /** The row of one curation: live while it runs, then what its record says. */
+    function ChatRow({ app, sessionId, command }) {
+      const t = app.useLocale()
+      const { data, error } = useOverview(app.stores, sessionId)
+      const { commandId, outcome } = command
+      if (data?.progress?.commandId === commandId) {
+        return div('scx-chat', h(Progress, { app, t, sessionId, progress: data.progress, chat: true }))
+      }
+      const summary = data?.history.find(item => item.commandId === commandId)
+      if (summary) return h(RecordRow, { app, t, summary, chat: true })
+      if (outcome?.text) return div('scx-chat', outcome.text)
+      return div('scx-chat', !data && !error ? t.loading : !outcome && data?.live ? t.working : t.unavailable)
+    }
+
+    /** What a person typed. A request for a curation has nothing to say once the curation has its own row. */
+    function TypedRow({ app, sessionId, command }) {
+      const t = app.useLocale()
+      const { data } = useOverview(app.stores, sessionId)
+      const { args, outcome } = command
+      const request = !/^\s*(?:(?:on|off|pause|resume|stop|cancel|status)\s*$|save(?:\s|$))/i.test(args ?? '')
+      if (request && outcome?.kind === 'success') return data?.requested ? div('scx-chat', t.queued) : null
+      return outcome ? div('scx-chat', outcome.text) : null
+    }
+
+    /** The row a restored passage leaves in the chat. */
+    function RestoreRow({ app, outcome }) {
+      const t = app.useLocale()
+      const done = outcome?.kind === 'success'
+      // It is written in one go, so a row without an end was cut off by DSH stopping.
+      return div('scx-chat', div('scx-inline', h(StateDot, { state: done ? 'done' : 'warning' }), done ? t.restoredRow : outcome?.text ?? t.restoreCut))
+    }
+
+    function RequestRow({ app, block, phase, useDisclosure, inspect }) {
+      const t = app.useLocale()
+      const { expanded, toggle } = useDisclosure()
+      const notes = block.args.text('notes')
+      const when = block.args.text('when')
+      const result = phase === 'result' && block.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
+      const rejected = block.isError || block.meta?.accepted === false
+      const saved = when === 'later' && !block.isError
+      const deferred = /立即整理被系统拒绝|Immediate curation declined/.test(result || '')
+      const timing = rejected ? t.declined : when === 'now' && !deferred ? t.beforeStep : t.afterTurn
+      return div('scx-request scx-stack scx-note',
+        h('button', { type: 'button', className: 'scx-disclosure', 'aria-expanded': expanded, onClick: toggle },
+          icon(Layers), saved ? (phase === 'result' ? t.savedPoint : t.saveOnly) : `${t.ask} · ${timing}`, icon(expanded ? Down : Right, 14)),
+        expanded && div('scx-box scx-stack', result && div(block.isError ? 'scx-error' : '', result),
+          notes && passage(t.notes, notes), inspect && div('', link(t.inspect, inspect))))
+    }
+
+    function registerChat(ctx, app) {
+      ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'curate_context' },
+        props => h(RequestRow, { ...props, app })))
+      if (typeof ctx.uiConversation.events?.register !== 'function') return
+      // Only replace DSH's fallback when both chat slots are mounted.
+      ctx.slots.inject('conversation.chat.node', () => ctx.slots.inject('conversation.chat.commandview', () => {
+        const releaseNode = ctx.slots.register({ name: 'conversation.chat.node', key: CHAT_KIND },
+          ({ node, sessionId }) => h(ChatRow, { app, sessionId, command: node.data }))
+        const releaseEvent = ctx.uiConversation.events.register(chatDefinition)
+        const releaseCommand = ctx.slots.register({ name: 'conversation.chat.commandview', key: 'curate' },
+          ({ node, sessionId }) => engineCommand(node.commandId) || switched(node.commandId) ? null : h(TypedRow, { app, sessionId, command: node }))
+        const releaseRestore = ctx.slots.register({ name: 'conversation.chat.commandview', key: 'curate-restore' },
+          ({ node }) => h(RestoreRow, { app, outcome: node.outcome }))
+        return () => { releaseRestore(); releaseCommand(); releaseEvent(); releaseNode() }
+      }))
+    }
+
+    // Percentages are edited the way readers see them. The host stores the
+    // *unused* share of the window for roomRatio. The request line is a choice.
+    const defaults = {
+      conversations: 'all', roomRatio: 0.35, modelRequests: true, requestRatio: '60', roomFull: 'continue', archiveLimitMB: 1024, model: '', provider: '',
+      thresholdTokens: 0, idleCuration: false, idleRatio: 0.8, idleMinutes: 50, subagents: false, archive: true, language: 'auto',
+      protectTailTokens: 0, segmentTokens: 24000, minRoomRatio: 0.08, maxRounds: 6,
+      maxSteps: 16, maxRestarts: 3, maxOutputTokens: 32000, retryGrowthTokens: 32000,
+      safetyMarginTokens: 32768, dataDir: '',
+    }
+    const bounds = { roomRatio: [40, 90], idleRatio: [10, 100], idleMinutes: [1, 1440], minRoomRatio: [2, 50], maxRounds: [1], maxSteps: [1], maxOutputTokens: [4096] }
+    const percent = n => +(n * 100).toFixed(6)
+    const displayed = (key, value) => key === 'roomRatio' ? percent(1 - value) : key === 'minRoomRatio' || key === 'idleRatio' ? percent(value) : value
+
+    function parse(key, raw) {
+      if (typeof defaults[key] === 'string') return raw.trim()
+      if (typeof defaults[key] === 'boolean') return raw
+      const n = Number(raw)
+      const [min, max] = bounds[key] ?? [0]
+      if (raw === '' || !Number.isFinite(n) || n < min || n > max) return undefined
+      if (key.endsWith('Ratio')) return (key === 'roomRatio' ? 100 - n : n) / 100
+      return Number.isSafeInteger(n) ? n : undefined
+    }
+
+    function ConfigForm({ app, t, form, sessionId }) {
+      const snap = form?.state
+      const [draft, setDraft] = useState({})
+      const [custom, setCustom] = useState(null)
+      const [status, setStatus] = useState('')
+      const { value: overview } = useRequest(app.api, { action: 'overview', sessionId })
+      const action = useAction()
+      if (form && (!snap || snap.status === 'loading')) return note(t.loading)
+      const values = { ...defaults, ...(snap?.value?.curation ?? overview?.config) }
+      const current = { ...values }
       const invalid = []
-      for (const field of FIELDS) {
-        const raw = field.key in draft ? draft[field.key] : fieldValue(values, field.key)
-        const parsed = parseField(field, raw)
-        if (!parsed.ok) invalid.push(t.f[field.key][0])
-        merged[field.key] = parsed.ok ? parsed.value : fieldValue(values, field.key)
+      const operations = []
+      for (const [key, raw] of Object.entries(draft)) {
+        if (raw === null) {
+          current[key] = snap.base?.curation?.[key] ?? defaults[key]
+          operations.push({ op: 'unset', path: ['curation', key] })
+          continue
+        }
+        const value = parse(key, raw)
+        if (value === undefined) invalid.push(t.fields[key][0])
+        else if (value !== values[key]) {
+          current[key] = value
+          operations.push({ op: 'set', path: ['curation', key], value })
+        }
       }
-      const changed = FIELDS.filter(field => field.key in draft && parseField(field, draft[field.key]).ok && parseField(field, draft[field.key]).value !== fieldValue(values, field.key))
-      const example = examplePolicy(merged)
-      const save = async () => {
-        setSaving(true)
-        setStatus(null)
-        try {
-          const ok = await form.mutate(changed.map(field => ({ op: 'set', path: ['curation', field.key], value: parseField(field, draft[field.key]).value })), snap.revision)
-          if (ok) {
-            setDraft({})
-            setStatus({ ok: true, text: t.cfgSaved })
-          } else {
-            setStatus({ ok: false, text: t.cfgRefused })
+      const routed = custom ?? !!(current.provider || current.model)
+      if (routed && (!current.provider || !current.model)) invalid.push(t.fields.model[0])
+      const policy = overview?.policy ?? { window: 1000000, reserve: 128000, compactsAt: 800000 }
+      const byRoom = Math.floor(policy.window * (1 - current.roomRatio))
+      const threshold = Math.min(current.thresholdTokens || byRoom, policy.compactsAt ?? Infinity, policy.window - policy.reserve - current.safetyMarginTokens)
+      const source = overview?.policy ? overview.route?.model ?? t.own : t.example
+      const active = snap?.status === 'ready' && snap.writable
+      const disabled = !active || action.busy
+      const change = patch => { setStatus(''); setDraft(prev => ({ ...prev, ...patch })) }
+      const discard = () => { setCustom(null); setDraft({}); setStatus('') }
+      const save = () => action.run(async () => {
+        if (!await form.mutate(operations, snap.revision)) throw new Error(t.refused)
+        discard()
+        setStatus(t.savedConfig)
+      })
+      const basic = ['conversations', 'roomRatio', 'modelRequests', 'requestRatio', 'idleCuration', 'idleRatio', 'roomFull', 'archiveLimitMB', 'model']
+      const units = { archiveLimitMB: 'MB', idleMinutes: t.minutes, maxRounds: t.rounds, maxSteps: t.times, maxRestarts: t.times }
+      function field(key) {
+        if ((key === 'idleRatio' || key === 'idleMinutes') && !current.idleCuration) return null
+        if ((key === 'requestRatio' && !current.modelRequests) || (key === 'maxRestarts' && current.roomFull === 'return')) return null
+        const [label, description] = t.fields[key]
+        const raw = draft[key] ?? displayed(key, current[key])
+        const set = value => change({ [key]: value })
+        const toggle = typeof defaults[key] === 'boolean'
+        const options = { disabled, value: raw, 'aria-label': label, onChange: event => set(event.target.value) }
+        const overridden = snap?.user?.curation?.[key] !== undefined || (key === 'model' && snap?.user?.curation?.provider !== undefined)
+        let control
+        let hint = description
+        if (key === 'idleCuration') hint = description(current.idleMinutes)
+        if (key === 'idleRatio') hint = threshold > 0 ? description(percent(current.idleRatio), tokens(Math.floor(threshold * current.idleRatio))) : t.noSpace
+        if (toggle) control = h(Switch, { label, disabled, checked: raw, onChange: set })
+        else if (key === 'conversations') {
+          control = h('select', options, Object.entries(t.conversations).map(([value, [name]]) => h('option', { key: value, value }, name)))
+          hint = t.conversations[raw][1]
+        }
+        else if (key === 'requestRatio') {
+          control = h('select', options, ['40', '50', '60', '70', '80', '0'].map(v => h('option', { key: v, value: v }, v === '0' ? t.unlimited : `${v}%`)))
+          hint = raw === '0' ? t.unrestricted : threshold > 0 ? t.from(tokens(Math.floor(threshold * Number(raw) / 100))) : t.noSpace
+        }
+        else if (key === 'roomFull') control = h('select', options, ['continue', 'return'].map((v, i) => h('option', { key: v, value: v }, t.rooms[i])))
+        else if (key === 'language') control = h('select', options, ['auto', 'zh', 'en'].map((v, i) => h('option', { key: v, value: v }, t.languages[i])))
+        else if (key === 'model') {
+          control = h(React.Fragment, null,
+            h('select', { disabled, value: routed ? 'custom' : 'own', 'aria-label': label, onChange: event => {
+              const custom = event.target.value === 'custom'
+              setCustom(custom)
+              change(custom ? { provider: values.provider, model: values.model } : { provider: '', model: '' })
+            } }, h('option', { value: 'own' }, t.own), h('option', { value: 'custom' }, t.custom)),
+            routed && h(Input, { disabled, value: draft.provider ?? current.provider, placeholder: t.provider, 'aria-label': t.provider, onChange: e => change({ provider: e.target.value }) }),
+            routed && h(Input, { ...options, placeholder: t.model, 'aria-label': t.model }))
+        } else if (key === 'dataDir') control = h(Input, options)
+        else {
+          const [min, max] = bounds[key] ?? [0]
+          const ratio = key.endsWith('Ratio')
+          control = div('scx-inline', h(Input, { ...options, className: 'scx-number', type: 'number', min, max, step: ratio ? 'any' : 1,
+            'aria-invalid': parse(key, raw) === undefined }), note(units[key] ?? (ratio ? '%' : 'tokens')))
+          if (key === 'roomRatio') {
+            const explanation = current.thresholdTokens ? t.fixed(tokens(current.thresholdTokens)) : t.threshold(`${displayed(key, current[key])}%`)
+            hint = `${explanation} · ${source} · ${threshold > 0 ? t.actual(tokens(threshold)) : t.noSpace}`
           }
-        } catch (error) {
-          setStatus({ ok: false, text: format(t.error, { error: errorText(error) }) })
-        } finally {
-          setSaving(false)
+          if (key === 'safetyMarginTokens' && threshold <= 0) hint = t.lessMargin
+          if (parse(key, raw) === undefined) hint = h('span', { className: 'scx-error', role: 'alert' }, max === undefined ? t.least(min) : t.range(`${min}${ratio ? '%' : ''}`, `${max}${ratio ? '%' : ''}`))
         }
-      }
-      const reset = async (key) => {
-        setSaving(true)
-        setStatus(null)
-        try {
-          const ok = await form.mutate([{ op: 'unset', path: ['curation', key] }], snap.revision)
-          setDraft(previous => { const next = { ...previous }; delete next[key]; return next })
-          setStatus(ok ? { ok: true, text: t.cfgSaved } : { ok: false, text: t.cfgRefused })
-        } catch (error) {
-          setStatus({ ok: false, text: format(t.error, { error: errorText(error) }) })
-        } finally {
-          setSaving(false)
+        const reset = () => {
+          if (key === 'model') { setCustom(null); change({ model: null, provider: null }) }
+          else set(null)
         }
+        return h('div', { key, className: 'scx-field', 'data-toggle': toggle },
+          div('scx-stack', div('scx-row', div('scx-label', label), !disabled && overridden && draft[key] !== null && link(t.reset, reset)), hint && note(hint)),
+          div('scx-controls', control))
       }
-      return h('div', { className: 'scx-page' },
-        h('div', null, h('div', { className: 'scx-title' }, t.cfgTitle), h('div', { className: 'scx-note' }, t.cfgIntro)),
-        !snap.writable ? h('div', { className: 'scx-warn' }, t.cfgReadOnly) : null,
-        h('div', { className: 'scx-card' }, h('div', { className: 'scx-note scx-num' }, format(t.cfgExample, { threshold: fmtTokens(example.threshold), target: fmtTokens(example.target), room: fmtTokens(example.room), basic: fmtTokens(example.basic) }))),
-        h(ConfigFields, { t, values, draft, setDraft, user, disabled: saving || !snap.writable, onReset: snap.writable ? reset : undefined }),
-        h('div', { className: 'scx-actions' },
-          h('button', { type: 'button', className: 'scx-btn', 'data-primary': 'true', disabled: saving || !snap.writable || changed.length === 0 || invalid.length > 0, onClick: save }, saving ? t.cfgSaving : t.cfgSave),
-          Object.keys(draft).length > 0 ? h('button', { type: 'button', className: 'scx-btn', disabled: saving, onClick: () => { setDraft({}); setStatus(null) } }, t.cfgDiscard) : null,
-          invalid.length > 0 ? h('span', { className: 'scx-err' }, format(t.cfgInvalid, { field: invalid.join('、') })) : null,
-          status ? h('span', { className: status.ok ? 'scx-note' : 'scx-err' }, status.text) : null))
+      return div('scx-page',
+        div('scx-between', div('scx-label', t.settings), note(active ? t.intro : t.readOnly)),
+        div('scx-group', basic.map(field)),
+        h('details', null, h('summary', { className: 'scx-label' }, t.advanced),
+          div('scx-stack', threshold > 0 && note(`${source} · ${t.capacity(tokens(policy.window - threshold), policy.compactsAt ? tokens(policy.compactsAt) : '—')}`),
+            div('scx-group', Object.keys(defaults).filter(key => key !== 'provider' && !basic.includes(key)).map(field)))),
+        active && div('scx-row', h(Button, { variant: 'primary', onClick: save, disabled: disabled || !operations.length || !!invalid.length || (threshold <= 0 && current.conversations !== 'none') }, action.busy ? t.saving : t.save),
+          Object.keys(draft).length > 0 && h(Button, { onClick: discard, disabled }, t.discard),
+          invalid.length > 0 && div('scx-error', t.invalid, invalid.join(', ')), action.error, status && note(status)))
     }
 
-    function ReadOnlyConfig({ api, t }) {
-      const [state, setState] = useState({ loading: true })
-      useEffect(() => {
-        const controller = new AbortController()
-        api.request({ action: 'overview' }, controller.signal).then(value => setState({ value }), error => { if (!controller.signal.aborted) setState({ error: errorText(error) }) })
-        return () => controller.abort()
-      }, [api])
-      return h('div', { className: 'scx-page' },
-        h('div', { className: 'scx-title' }, t.cfgTitle),
-        h('div', { className: 'scx-warn' }, t.cfgNoForm),
-        state.loading ? h('div', { className: 'scx-note' }, t.loading)
-          : state.error ? h('div', { className: 'scx-err' }, format(t.error, { error: state.error }))
-            : h('pre', { className: 'scx-pre' }, JSON.stringify(state.value.config, null, 2)))
+    function BundlePage({ app, t }) {
+      const [revision, setRevision] = useState(0)
+      const refresh = () => setRevision(n => n + 1)
+      return div('scx-page', note(t.where),
+        div('scx-between', div('scx-label', t.history), h(Button, { size: 'sm', variant: 'outline', onClick: refresh }, t.refresh)),
+        h(Recent, { key: revision, app, t, refresh }))
     }
 
-    function BundlePage({ api, t, lang }) {
-      const [state, setState] = useState({ loading: true })
-      const load = useCallback(() => {
-        const controller = new AbortController()
-        setState({ loading: true })
-        api.request({ action: 'history', limit: 50 }, controller.signal).then(value => setState({ value }), error => { if (!controller.signal.aborted) setState({ error: errorText(error) }) })
-        return () => controller.abort()
-      }, [api])
-      useEffect(load, [load])
-      return h('div', { className: 'scx-page' },
-        h('div', { className: 'scx-note' }, t.settingsWhere),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-          h('div', { className: 'scx-head' }, h('div', { className: 'scx-sub' }, t.historyAll), h('button', { type: 'button', className: 'scx-btn', onClick: load }, t.retry)),
-          state.loading ? h('div', { className: 'scx-note' }, t.loading)
-            : state.error ? h('div', { className: 'scx-err' }, format(t.error, { error: state.error }))
-              : h(RecordList, { api, t, lang, records: state.value.records, showSession: true })))
+    function Recent({ app, t, refresh }) {
+      const { value, error } = useRequest(app.api, { action: 'history', limit: 50 })
+      if (!value) return note(error ?? t.loading)
+      if (!value.records.length) return note(t.empty)
+      return div('', value.records.map(summary => h('div', { key: summary.id, className: 'scx-entry' },
+        link(app.sessionTitle(summary.sessionId), () => app.api.open(summary.sessionId)),
+        h(RecordRow, { app, t, summary, onRestored: refresh }))))
     }
 
-    // ---------------------------------------------------------------- plugin
     return {
       inject: ['slots', 'remote'],
       async apply(ctx) {
         ctx.effect(ensureStyle, 'self-curation: styles')
         const unmountRemote = await ctx.remote.$mount(TYPERT_REMOTE)
         ctx.effect(() => unmountRemote, 'self-curation: Remote contribution')
-
-        const localeService = ctx.get('locale')
-        const subscribeLocale = listener => (localeService && localeService.subscribe ? localeService.subscribe(listener) : () => undefined)
-        const langSnapshot = () => {
-          const value = localeService && localeService.getSnapshot ? localeService.getSnapshot() : undefined
-          const id = (value && value.active) || navigator.language || 'en'
-          return String(id).toLowerCase().startsWith('zh') ? 'zh' : 'en'
-        }
-        const useLocale = () => {
-          const lang = useSyncExternalStore(subscribeLocale, langSnapshot, langSnapshot)
-          return useMemo(() => ({ lang, t: DICT[lang] }), [lang])
-        }
-
-        ctx.inject(['remote.selfCuration'], (remoteCtx) => {
-          const api = createApi(remoteCtx)
-          const stores = createStores(api)
-
-          function RowConfig(props) {
-            const { t } = useLocale()
-            if (props.view !== 'page') {
-              const value = props.form && props.form.state && props.form.state.value && props.form.state.value.curation
-              const ratio = fieldValue(value, 'roomRatio')
-              const fixed = fieldValue(value, 'thresholdTokens')
-              return format(t.cfgSummary, { pct: Math.round((1 - ratio) * 100), fixed: fixed > 0 ? format(t.cfgFixed, { n: fmtTokens(fixed) }) : '' })
+        const locale = ctx.get('locale')
+        const subscribe = listener => locale?.subscribe(listener) ?? (() => {})
+        const dictionary = () => String(locale?.getSnapshot().active ?? navigator.language).startsWith('zh') ? DICT.zh : DICT.en
+        ctx.inject(['remote.selfCuration'], c => {
+          const api = createApi(c)
+          const sessions = () => ctx.get('sessions')?.list.getSnapshot().byId ?? {}
+          const app = {
+            api, stores: createStores(api), useLocale: () => useSyncExternalStore(subscribe, dictionary, dictionary),
+            openSettings: () => ctx.get('pluginNavigation')?.openBundle(PACKAGE),
+            sessionTitle: id => sessions()[id]?.displayTitle || id.slice(-8),
+          }
+          function RowConfig({ form, view }) {
+            const t = app.useLocale()
+            if (view !== 'page') {
+              const { conversations, thresholdTokens, roomRatio } = { ...defaults, ...form?.state?.value?.curation }
+              const when = thresholdTokens ? t.at(tokens(thresholdTokens)) : t.threshold(`${displayed('roomRatio', roomRatio)}%`)
+              const [which] = t.conversations[conversations]
+              return conversations === 'none' ? which : `${which} · ${when}`
             }
-            return props.form ? h(ConfigForm, { t, form: props.form }) : h(ReadOnlyConfig, { api, t })
+            const sessionId = Object.values(sessions()).find(item => item.retainedBy?.mainView > 0)?.id
+            return h(ConfigForm, { app, t, form, sessionId })
           }
-          function BundleConfig(props) {
-            const { t, lang } = useLocale()
-            if (props.view !== 'page') return t.title
-            return h(BundlePage, { api, t, lang })
+          function BundleConfig({ view }) {
+            const t = app.useLocale()
+            return view === 'page' ? h(BundlePage, { app, t }) : t.title
           }
-
-          remoteCtx.slots.inject('plugins.row.config', () => remoteCtx.slots.register({ name: 'plugins.row.config', key: `${PACKAGE}#${ROW_ID}` }, RowConfig))
-          remoteCtx.slots.inject('plugins.bundle.config', () => remoteCtx.slots.register({ name: 'plugins.bundle.config', key: PACKAGE }, BundleConfig))
-
-          const openTab = () => {
-            try {
-              const sidebar = ctx.get('sidebarRight')
-              if (sidebar && typeof sidebar.openTab === 'function') sidebar.openTab(TAB_KIND)
-            } catch {
-              // no session surface is mounted
-            }
-          }
-          function Composer(props) {
-            return h(ComposerButton, { stores, useLocale, sessionId: props.sessionId, openTab })
-          }
-          remoteCtx.slots.inject('conversation.input.left', () => remoteCtx.slots.register({
-            name: 'conversation.input.left', id: 'self-curation', order: 45, label: () => DICT[langSnapshot()].title,
-          }, Composer))
-
-          remoteCtx.inject(['sidebarRightTabs'], (tabsCtx) => {
-            function Body(props) {
-              return h(SessionPanel, { api, stores, useLocale, sessionId: props.sessionId })
-            }
-            tabsCtx.effect(() => tabsCtx.sidebarRightTabs.register({
-              id: TAB_ID,
-              kind: TAB_KIND,
-              title: () => DICT[langSnapshot()].title,
-              guide: [{ id: TAB_ID, order: 60, title: () => DICT[langSnapshot()].title, description: () => DICT[langSnapshot()].guide }],
+          c.slots.inject('plugins.row.config', () => c.slots.register({ name: 'plugins.row.config', key: `${PACKAGE}#${ROW_ID}` }, RowConfig))
+          c.slots.inject('plugins.bundle.config', () => c.slots.register({ name: 'plugins.bundle.config', key: PACKAGE }, BundleConfig))
+          c.inject(['uiConversation'], chat => registerChat(chat, app))
+          const open = () => ctx.get('sidebarRight')?.openTab(TAB_KIND)
+          c.slots.inject('conversation.input.left', () => c.slots.register({
+            name: 'conversation.input.left', id: 'self-curation', order: 45, label: () => dictionary().title,
+          }, ({ sessionId }) => h(ComposerButton, { app, sessionId, open })))
+          c.inject(['sidebarRightTabs'], tabs => {
+            tabs.effect(() => tabs.sidebarRightTabs.register({
+              id: TAB_ID, kind: TAB_KIND, title: () => dictionary().title,
+              guide: [{ id: TAB_ID, order: 60, title: () => dictionary().title, description: () => dictionary().guide }],
             }), 'self-curation: sidebar tab type')
-            tabsCtx.slots.inject('sidebar.right.pane.tab', () => tabsCtx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID }, Body))
+            tabs.slots.inject('sidebar.right.pane.tab.title', () => tabs.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID }, () => app.useLocale().button))
+            tabs.slots.inject('sidebar.right.pane.tab', () => tabs.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID },
+              ({ sessionId }) => h(SessionPanel, { key: sessionId, app, sessionId })))
           })
         })
       },

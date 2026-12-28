@@ -1,7 +1,6 @@
 /**
  * The Typert Remote service the browser half talks to: one unary `request`
- * endpoint (overview, history, record, session settings, curate now) and one
- * `watch` stream that sends a fresh overview whenever the session's curation
+ * endpoint (see `requestSchema` for its actions) and one `watch` stream that sends a fresh overview whenever the session's curation
  * state changes. The descriptors here are shared with the handwritten
  * `./typert` Host contribution; the browser carries a structural copy.
  *
@@ -12,18 +11,32 @@
 
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
+import { NOTES_LIMIT } from './model-request.js'
 
 export const PACKAGE = '@kirkchinese/dsh-self-curation'
 export const REMOTE_NAMESPACE = 'selfCuration'
 
 const sessionId = z.string().min(1).max(300)
+const recordId = z.string().min(1).max(100)
+/** Position of a mark in its curation, counting the applied marks of all rounds. */
+const markIndex = z.number().int().min(0).optional()
 
 export const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('overview'), sessionId: sessionId.optional() }),
   z.object({ action: z.literal('history'), sessionId: sessionId.optional(), limit: z.number().int().min(1).max(500).optional() }),
-  z.object({ action: z.literal('record'), sessionId, id: z.string().min(1).max(100) }),
-  z.object({ action: z.literal('session'), sessionId, paused: z.boolean() }),
-  z.object({ action: z.literal('curate'), sessionId, cancel: z.boolean().optional() }),
+  z.object({ action: z.literal('record'), sessionId, id: recordId }),
+  z.object({ action: z.literal('save'), sessionId, title: z.string().trim().min(1).max(80), notes: z.string().max(NOTES_LIMIT).optional() }),
+  z.object({ action: z.literal('timeline'), sessionId, offset: z.number().int().nonnegative() }),
+  z.object({ action: z.literal('checkpoint'), sessionId, number: z.number().int().positive() }),
+  z.object({ action: z.literal('originals'), sessionId, number: z.number().int().positive().optional(), seq: z.number().int().nonnegative().optional(), start: z.number().int().nonnegative(), offset: z.number().int().nonnegative(), lang: z.enum(['zh', 'en']) }),
+  z.object({ action: z.literal('session'), sessionId, automatic: z.boolean() }),
+  z.object({ action: z.literal('curate'), sessionId, note: z.string().max(4000).optional() }),
+  z.object({ action: z.literal('notes'), sessionId, turn: z.number().int(), notes: z.string().trim().min(1).max(NOTES_LIMIT) }),
+  z.object({ action: z.literal('stop'), sessionId }),
+  z.object({ action: z.literal('restore-preview'), sessionId, id: recordId, mark: markIndex }),
+  z.object({ action: z.literal('restore'), sessionId, id: recordId, mark: markIndex }),
+  z.object({ action: z.literal('storage') }),
+  z.object({ action: z.literal('storage-clear'), sessionId: sessionId.optional() }),
   z.object({ action: z.literal('archive'), path: z.string().min(1).max(4096) }),
 ])
 
@@ -113,7 +126,8 @@ const extraInitializers = []
 
 /**
  * Remote service. `api` supplies `request(request, signal)` and
- * `subscribe(sessionId, listener)` plus `overview(sessionId, signal)`.
+ * `subscribe(sessionId, listener)` plus `overview(sessionId, signal)`; its
+ * `engine` lets other plugins and tests reach the engine through this service.
  */
 export class CurationRemote extends TypertRemoteService {
   static {
