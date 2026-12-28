@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "自整理上下文",
-    "detail": "README.zh.md",
+    "detail": "docs/guide.zh.md",
     "description": "让模型挑合适的时机整理上下文，决定哪些原样保留、哪些概括或省略。点输入框旁的「整理」查看用量、修改要点或撤销。也可以输入 /curate 保留接口细节，按你的要求整理一次。"
   }
 }

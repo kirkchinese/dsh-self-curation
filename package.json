@@ -1,7 +1,7 @@
 {
   "name": "@kirkchinese/dsh-self-curation",
   "version": "1.0.0-rc.4",
-  "description": "For DeepSeek Harness: when a long conversation fills its context, the model you are talking to decides what to keep word for word, summarize or leave out. Originals can be brought back, and a curation can be undone.",
+  "description": "Context self-curation for DeepSeek Harness: the model you are talking to decides when to tidy its context, what to keep word for word and what to summarize. Checkpoints, originals on demand, undo and a visual panel, so long tasks hold together.",
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -39,7 +39,7 @@
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
-    "README.zh.md",
+    "README.en.md",
     "cordis.patch.yml",
     "index.js",
     "typert.host.js",
@@ -47,6 +47,7 @@
     "client/*.js",
     "locale/*.json",
     "icon.svg",
+    "docs/*.md",
     "docs/*.png",
     "docs/*.webp"
   ],

@@ -5,7 +5,7 @@
 The first public version.
 
 - Notes you edited in the panel are kept as a checkpoint of their own, marked “(edited)”, when a queued curation is cancelled or its conditions are not met. Until now only the model's version stayed.
-- New README with illustrations and more precise explanations of what is kept, undone, deleted and measured, including how DSH 0.4 compacts.
+- A new README with a real example, results and illustrations, in Chinese and English. The full guide, with the settings, the limits and how the results were measured, is in `docs/guide.zh.md` and `docs/guide.en.md`, and on the plugin's page in DSH.
 - The setting that turns curation off for all conversations now says that this includes curating by hand.
 
 ## 1.0.0-rc.3 (2026-12-28)
