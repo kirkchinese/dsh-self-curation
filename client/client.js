@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const PACKAGE = '@kirkchinese/dsh-self-curation'
     /** Replacing the package brings a new page at once, but DSH keeps the other half until it restarts. */
-    const VERSION = '1.0.0-rc.3'
+    const VERSION = '1.0.0-rc.4'
     const ROW_ID = 'self-curation-engine'
     const TAB_ID = PACKAGE
     const TAB_KIND = 'self-curation'
@@ -244,7 +244,7 @@ window.__ModuleLoader__.load({
         conversations: {
           all: ['所有对话', '不想自动整理的，在那个对话的整理面板顶部单独关。'],
           chosen: ['只整理我打开的对话', '在对话里点输入框旁的「整理」，打开面板顶部的开关。也可以输入 /curate on。'],
-          none: ['关闭', '整个插件停用，压缩交给 DSH。'],
+          none: ['关闭', '所有对话都不整理，手动也不行。压缩交给 DSH，存档点还能用。'],
         },
         languages: ['跟随对话', '中文', '英文'], times: '次', rounds: '轮',
         fields: {
@@ -332,7 +332,7 @@ window.__ModuleLoader__.load({
         conversations: {
           all: ['All conversations', 'To leave one out, turn it off at the top of its Curate panel.'],
           chosen: ['Only the ones I turn on', 'To turn one on, select Curate next to the message box and use the switch at the top of the panel, or type /curate on.'],
-          none: ['Off', 'The whole plugin is off. Compaction is left to DSH.'],
+          none: ['Off', 'No conversation is curated, not even by hand. Compaction is left to DSH; checkpoints still work.'],
         },
         languages: ['Follow conversation', '中文', 'English'], times: 'times', rounds: 'rounds',
         fields: {

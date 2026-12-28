@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0-rc.4 (2026-12-28)
+
+The first public version.
+
+- Notes you edited in the panel are kept as a checkpoint of their own, marked “(edited)”, when a queued curation is cancelled or its conditions are not met. Until now only the model's version stayed.
+- The README says more exactly what is kept, undone, deleted and measured, describes DSH 0.4's compaction as it is now, and has pictures.
+- The setting that turns curation off everywhere says that this includes curating by hand.
+
 ## 1.0.0-rc.3 (2026-12-28)
 
 - Save progress without curating, from the panel, `/curate save title`, or `curate_context` with `when: "later"`. Checkpoints and curations share one timeline. Open an entry to see notes, file changes, reported test counts and original text.

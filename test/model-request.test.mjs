@@ -295,6 +295,98 @@ for (const how of ['stop', 'command', 'off']) {
     assert.equal((await h.state()).modelRequest, null)
     await h.rest()
     assert.equal(h.model.calls.length, 0)
+    assert.deepEqual(activity(h.session).points.map(p => p.notes), [notes])
+  }))
+}
+
+const revised = '使用用户修正的数字 812。\n  保留缩进。'
+const editPending = async (h, title = '订单验收') => {
+  await h.ask({ title })
+  await h.request('notes', { turn: 9, notes: '未定稿' })
+  await h.request('notes', { turn: 9, notes: revised })
+}
+
+for (const how of ['panel', 'command', 'threshold', 'cancelled turn', 'off', 'requests disabled', 'model switch', 'manual replacement']) {
+  test(`withdrawn edits survive once: ${how}`, on({}, async h => {
+    await editPending(h)
+    const before = h.messages()
+    if (how === 'panel') await Promise.all([h.request('stop'), h.request('stop')])
+    if (how === 'command') assert.equal((await h.engine.runCommand({ agent: h.agent, rawInput: 'stop' })).kind, 'success')
+    if (how === 'off') await h.request('session', { automatic: false })
+    if (how === 'manual replacement') await h.request('curate', { note: '现在整理' })
+    if (how === 'model switch') {
+      h.configure({ safetyMarginTokens: 1000000 })
+      await h.step([], signal, { provider: 'fake', model: 'smaller' })
+    }
+    if (how === 'cancelled turn') {
+      h.session.append('turn/end', { turn: 9, reason: { kind: 'cancelled' } })
+      h.agent.phase = 'idle'
+      await h.engine.onIdle(h.agent)
+    }
+    if (how === 'threshold' || how === 'requests disabled') {
+      h.configure(how === 'threshold' ? { thresholdTokens: 90000 } : { modelRequests: false })
+      await h.rest()
+    }
+    assert.equal((await h.state()).modelRequest, null)
+    assert.equal((await h.state()).requested, how === 'manual replacement')
+    assert.equal(h.model.calls.length, 0)
+    assert.deepEqual(h.messages(), before)
+    const points = activity(h.session).points.filter(p => p.kind !== 'curation')
+    assert.deepEqual(points.map(p => [p.kind, p.title, p.notes]), [['model', '订单验收', notes], ['user', '订单验收（改过）', revised]])
+    const [point] = (await h.request('overview')).timeline.points.filter(p => p.kind === 'user')
+    assert.equal(point.title, '订单验收（改过）')
+    const result = await h.engine.requests.recall.execute({ checkpoint: point.number }, { agent: h.agent, signal })
+    assert.ok(result.text.includes(revised))
+    assert.doesNotMatch(result.text, /未定稿/)
+  }, { windows: { smaller: 64000 } }))
+}
+
+test('manual curation can consume an edit before idle without inheriting the model threshold', on({ thresholdTokens: 90000 }, async h => {
+  await editPending(h)
+  h.session.append('turn/end', { turn: 9, reason: { kind: 'completed' } })
+  h.agent.phase = 'idle'
+  const { run } = await h.engine.requestCuration(id, { note: '现在整理' })
+  const result = await run
+  assert.equal(result.trigger, 'manual')
+  assert.equal(result.notes, revised)
+  assert.deepEqual(activity(h.session).points.map(p => p.kind), ['model', 'curation'])
+  assert.equal((await h.state()).modelRequest, null)
+}))
+
+test('edited checkpoint keeps its English suffix, code points and text after restart', on({ language: 'en' }, async h => {
+  await editPending(h, '🌲'.repeat(80))
+  await h.request('stop')
+  const title = activity(h.session).points.at(-1).title
+  assert.equal(Array.from(title).length, 80)
+  assert.match(title, /^🌲+… \(edited\)$/u)
+  await h.dispose({ keep: true })
+  const again = await makeHost({ root: h.root, resume: id, idle: true })
+  try {
+    assert.equal((await again.engine.records.state(id)).requested, false)
+    const timeline = (await again.engine.overview(id)).timeline
+    assert.equal(timeline.points.length, 2)
+    assert.equal(timeline.points[0].title, title)
+    const read = await again.engine.requests.recall.execute({ checkpoint: 2 }, { agent: again.agent, signal })
+    assert.ok(read.text.includes(revised))
+  } finally { await again.dispose() }
+}))
+
+for (const issue of ['session not loaded', 'unloading', 'checkpoint write failure']) {
+  test(`withdrawal succeeds despite ${issue}`, on({}, async h => {
+    await editPending(h)
+    if (issue === 'session not loaded') h.agents.delete(id)
+    if (issue === 'unloading') h.engine.lifetime.abort()
+    if (issue === 'checkpoint write failure') {
+      const append = h.session.append.bind(h.session)
+      h.session.append = (type, data, ...args) => {
+        if (type === 'command/run' && data.commandId.startsWith('save-')) throw new Error('simulated save failure')
+        return append(type, data, ...args)
+      }
+    }
+    assert.equal(await h.engine.stopCuration(id), 'unqueued')
+    assert.equal((await h.state()).requested, false)
+    assert.equal(activity(h.session).points.length, 1)
+    if (issue === 'checkpoint write failure') assert.match(h.warnings.join('\n'), /simulated save failure/)
   }))
 }
 
@@ -333,6 +425,7 @@ for (const language of ['zh', 'en']) for (const edited of [false, true]) {
     assert.equal(after.split(expected).length, 2)
     if (edited) for (const body of [instruction, after]) assert.ok(!body.includes(original))
     assert.equal((await h.lastRecord()).notes, expected)
+    assert.deepEqual(activity(h.session).points.map(p => p.kind), ['model', 'curation'])
   }, { script: [[cmd({ op: 'mark', actions: [{ action: 'drop', segment: 'S1', text: 'done' }] }), done].join('\n')] }))
 }
 
@@ -419,8 +512,10 @@ test('the subscription can ask before the tool is attached; only its own queue i
   for (const action of ['page', 'release']) assert.equal(await call({ action }), 'passed')
   assert.equal((await call()).isError, false)
   assert.deepEqual((await state()).modelRequest, { point: 1, checkpoint: true, turn: 9, notes: '', when: 'turn_end' })
+  await h.request('notes', { turn: 9, notes: revised })
   assert.equal(await call({ armCompaction: false }), 'passed')
   assert.equal((await state()).requested, false)
+  assert.deepEqual(activity(agent.session).points.map(p => p.notes), ['', revised])
   await h.request('curate', { note: 'manual' })
   await call({ armCompaction: false })
   assert.equal((await state()).note, 'manual')

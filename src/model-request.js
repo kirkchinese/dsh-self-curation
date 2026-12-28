@@ -223,6 +223,31 @@ export class ModelRequests {
     return ended?.turn === request.turn && ended.reason?.kind !== 'completed'
   }
 
+  /** Run inside the store's serialized update: only the caller removing the request saves the edit. */
+  withdraw(sessionId, request) {
+    const { engine } = this
+    if (!request?.edited || engine.lifetime.signal.aborted) return CLEAR_REQUEST
+    try {
+      const session = engine.liveAgent(sessionId)?.session
+      if (session && !engine.records.closed) {
+        const lang = engine.roomLanguage(session)
+        const suffix = lang === 'en' ? ' (edited)' : '（改过）'
+        const original = this.activity(session).byNumber.get(request.point)
+        const title = oneLine(original?.title || request.notes, 80 - suffix.length) + suffix
+        saveCheckpoint(session, { kind: 'user', title, notes: request.notes, lang })
+      }
+    } catch (error) {
+      engine.ctx.logger.warn(`self-curation: could not save edited notes in ${sessionId}: ${error}`)
+    }
+    return CLEAR_REQUEST
+  }
+
+  /** Cancellation must still work with an unloaded conversation or a read-only data directory. */
+  async cancel(sessionId, matches = () => true) {
+    await this.engine.remember(sessionId, ({ modelRequest }) => matches(modelRequest) ? this.withdraw(sessionId, modelRequest) : {})
+    this.engine.emitChange(sessionId)
+  }
+
   /** A reminder may still be visible after a curation, but it no longer counts. */
   reminder(agent, { pressure, policy, state }) {
     const { session } = agent
@@ -308,8 +333,7 @@ export class ModelRequests {
     if (!this.engine.enabled || !hasSubscription(this.engine.ctx) || !await this.engine.isAutomatic(sessionId)) return next()
     if (args.armCompaction === false) {
       if ((await this.engine.records.state(sessionId)).modelRequest?.checkpoint) {
-        await this.engine.remember(sessionId, state => state.modelRequest?.checkpoint ? CLEAR_REQUEST : {})
-        this.engine.emitChange(sessionId)
+        await this.cancel(sessionId, request => request?.checkpoint)
       }
       return next()
     }

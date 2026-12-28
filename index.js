@@ -507,7 +507,7 @@ export class SelfCurationEngine {
     const session = agent?.session
     const before = await this.records.state(sessionId)
     try {
-      await this.records.update(sessionId, state => ({ automatic, ...(!automatic && state.modelRequest ? CLEAR_REQUEST : {}) }))
+      await this.records.update(sessionId, ({ modelRequest }) => ({ automatic, ...(!automatic && modelRequest ? this.requests.withdraw(sessionId, modelRequest) : {}) }))
     } catch (error) {
       // What cannot be stored would be forgotten with a restart, so it does not count until then either.
       await this.remember(sessionId, { automatic: before.automatic })
@@ -659,34 +659,32 @@ export class SelfCurationEngine {
       const now = await abortable(wait, this.conditions(agent, incoming, wait, selection))
       if (now === undefined) {
         // Nothing was said yet, so there is nothing to wait for either.
-        if ((await this.records.state(sessionId)).requested) await this.remember(sessionId, CLEAR_REQUEST)
+        if ((await this.records.state(sessionId)).requested) await this.requests.cancel(sessionId)
         return undefined
       }
       if (!this.enabled) {
-        if (now.state.requested) await this.remember(sessionId, CLEAR_REQUEST)
+        if (now.state.requested) await this.requests.cancel(sessionId)
         return undefined
       }
       // Asked last: it may have been turned off meanwhile.
       const automatic = await this.isAutomatic(sessionId)
       const state = await this.records.state(sessionId)
       if (state.modelRequest && (!automatic || !this.curation.modelRequests || this.requests.cancelled(session, state.modelRequest))) {
-        await this.remember(sessionId, current => current.modelRequest === state.modelRequest ? CLEAR_REQUEST : {})
-        this.emitChange(sessionId)
+        await this.requests.cancel(sessionId, request => request === state.modelRequest)
         return undefined
       }
       const current = { ...now, state: this.requests.currentState(session, state), due: now.due && automatic, automatic }
       const start = choose(current)
       // An idle callback or the next turn can win this race. Pressure always takes precedence.
       if (start?.queued && !current.due && this.requests.limits(session, current).end) {
-        await this.remember(sessionId, latest => latest.modelRequest === state.modelRequest ? CLEAR_REQUEST : {})
-        this.emitChange(sessionId)
+        await this.requests.cancel(sessionId, request => request === state.modelRequest)
         return undefined
       }
       return wait.aborted || start === undefined ? undefined : this.curate(agent, { ...now, ...start, signal })
     } catch (error) {
       if (wait.aborted) {
         // Ended by the person, like any other work of the agent.
-        if (manual && signal.aborted && !this.lifetime.signal.aborted) await this.remember(sessionId, CLEAR_REQUEST)
+        if (manual && signal.aborted && !this.lifetime.signal.aborted) await this.requests.cancel(sessionId)
         return undefined
       }
       const state = await this.records.state(sessionId)
@@ -708,7 +706,7 @@ export class SelfCurationEngine {
    */
   async refuse(session, note, error) {
     const commandId = `${COMMAND}-${randomUUID()}`
-    await this.remember(String(session.id), CLEAR_REQUEST)
+    await this.requests.cancel(String(session.id))
     this.openRow(session, commandId, note)
     this.closeRow(session, commandId, { kind: 'error', text: COMMAND_TEXT[this.roomLanguage(session)].refused(error) })
     this.emitChange(String(session.id))
@@ -724,7 +722,8 @@ export class SelfCurationEngine {
   curateIdle(agent, note = '', queued = false) {
     try {
       return this.maintain(agent, signal => this.prepare(agent, { manual: true, note, signal }, ({ state }) => {
-        if (!queued) return { manual: true, note }
+        // A manual run can win the race with onIdle. Consume the edit without inheriting model gates.
+        if (!queued) return { ...(state.modelRequest?.edited ? this.queued(state) : {}), queued: false, manual: true, note }
         return state.requested ? this.queued(state) : undefined
       }))
     } catch {
@@ -758,8 +757,7 @@ export class SelfCurationEngine {
     try {
       const { requested, note, modelRequest } = await this.records.state(sessionId)
       if (this.requests.cancelled(agent.session, modelRequest)) {
-        await this.remember(sessionId, state => state.modelRequest === modelRequest ? CLEAR_REQUEST : {})
-        this.emitChange(sessionId)
+        await this.requests.cancel(sessionId, request => request === modelRequest)
         return
       }
       if (requested && this.enabled && !this.rooms.has(sessionId)) await this.curateIdle(agent, note, true)
@@ -784,7 +782,7 @@ export class SelfCurationEngine {
       return { when: 'now', run }
     }
     if (agent?.status === 'idle') this.waiting.add(sessionId)
-    await this.records.update(sessionId, { requested: true, note: request, modelRequest: null })
+    await this.records.update(sessionId, ({ modelRequest }) => ({ ...this.requests.withdraw(sessionId, modelRequest), requested: true, note: request }))
     this.emitChange(sessionId)
     return { when: agent === undefined ? 'next-use' : 'next-step' }
   }
@@ -807,10 +805,10 @@ export class SelfCurationEngine {
     const before = halt()
     if (before === 'stopping') return before
     const { requested } = await this.records.state(sessionId)
-    if (requested) await this.records.update(sessionId, CLEAR_REQUEST)
+    if (requested) await this.requests.cancel(sessionId)
     // The agent may have come to rest meanwhile and picked the request up.
     const after = halt()
-    this.emitChange(sessionId)
+    if (!requested) this.emitChange(sessionId)
     return after === 'stopping' ? after : requested || before === 'unqueued' || after === 'unqueued' ? 'unqueued' : 'idle'
   }
 
