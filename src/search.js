@@ -51,13 +51,13 @@ function together(words) {
  * nowhere either is looked for without regard to punctuation and spaces, and then as separate words on one line.
  * @template K
  * @param {Iterable<[K, string]>} texts - what to look through.
- * @param {string} query - what to look for.
+ * @param {string | string[]} query - what to look for; alternatives given as a list are not looked for as one text.
  * @returns {{ lines: Map<K, Map<number, number>>, absent: string[] }} the lines of each text in ascending order, with the column of the first match, and the alternatives that match nothing.
  */
 export function search(texts, query) {
-  const words = [...new Set(query.split('|').map(word => word.trim()).filter(Boolean))]
+  const words = [...new Set((Array.isArray(query) ? query : query.split('|')).map(word => word.trim()).filter(Boolean))]
   const attempt = matcher => ({ matcher, lines: new Map() })
-  const whole = query.includes('|') ? [attempt(literal(query.trim()))] : []
+  const whole = !Array.isArray(query) && query.includes('|') ? [attempt(literal(query.trim()))] : []
   const attempts = words.map(word => [literal(word), ...loose(word), ...(/\s/.test(word) ? [together(word.split(/\s+/))] : [])].map(attempt))
   const add = (lines, key, line, column) => {
     const rows = lines.get(key) ?? new Map()

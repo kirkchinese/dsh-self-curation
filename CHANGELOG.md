@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0-rc.7 (2026-12-29)
+
+- Quotes need no message number any more. `quotes` with `find` alone copies the matching lines of the marked range, including the originals behind an earlier summary: at most 20, a line shared by several messages only in the earliest one, and calls and injected messages only for what stands nowhere else. A curation that needs exact wording can now be done in one reply. A number alone quotes the whole message.
+- The instructions say more precisely what stays unmarked: what the step in progress needs, and the answer at the end of the conversation. Errors and contradictions the model notices while curating go into the notes.
+- The option “keep the dialogue” is gone. No model used it in 371 curations, and in the long conversations measured, spoken text makes up less than 2%. Curations that used it can still be read and undone.
+- The guide explains how to upgrade from the web page: uninstall first, then add again. Settings and records stay.
+
 ## 1.0.0-rc.6 (2026-12-29)
 
 - A new setting, “Most space to keep for curation”. In a very large window the percentage keeps far more than a curation takes; with a limit in tokens, curation starts later. Unlimited by default. The settings page shows how much the latest curations used at most; that number, and the one in the details of a curation, now include the instruction.

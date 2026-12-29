@@ -180,7 +180,7 @@ test('done is final regardless of size after confirming a plan with no marks', a
   assert.equal(model.calls.length, 2)
   assert.match(lastText(model.calls[0]), /只写要点不会减小上下文/)
   assert.match(lastText(model.calls[1]), /没有标记，上下文不变，要点只保存为存档点（[\d.]+k）。再次发送 done 会以此结束。/)
-  assert.match(lastText(model.calls[0]), /上下文达到 6k 时开始自动整理，保留越多，下一次越早。\n/, 'the line of DSH is far away')
+  assert.match(lastText(model.calls[0]), /自动整理的触发线是 6k，保留越多，下一次越早。\n/, 'the line of DSH is far away')
   assert.doesNotMatch(lastText(model.calls[0]), /目标|NaN/)
 })
 
@@ -233,7 +233,7 @@ for (const lang of ['zh', 'en']) for (const previous of [false, true]) {
     const example = JSON.parse(first.match(/^curate_context\((.*)\)$/m)[1])
     assert.equal(example.notes, '…')
     assert.deepEqual(example.commands.map(c => c.op), ['mark', 'done'])
-    assert.deepEqual(example.commands[0].actions[0].quotes, [{ seq: 84, find: 'Retry limit' }])
+    assert.deepEqual(example.commands[0].actions[0].quotes, [{ find: 'Retry limit' }])
     assert.doesNotMatch(first, /"op":"notes"|<curate>/)
   })
 }

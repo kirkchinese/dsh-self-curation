@@ -1,10 +1,10 @@
-/** Assemble quotations and dialogue from original messages, never from a model's transcription. */
-import { activity, factsFor, lineRange, originalRange, originals, originalText } from './history.js'
-import { appendOutline, factLine, speaker, toolSummary } from './outline.js'
+/** Assemble quotations from original messages, never from a model's transcription. */
+import { activity, factsFor, lineRange, originalRange, originals, originalText, spokenText } from './history.js'
+import { environment, factLine, speaker } from './outline.js'
 import { search } from './search.js'
 import { withoutNotes } from './notes.js'
-import { blocksText, checkpointBody, fmtCompact, safeBody, seqRange, spans } from './text.js'
-import { INDEX, LABELS, PLAN, RESULT } from './prompts.js'
+import { blocksText, checkpointBody, oneLine, safeBody, spans } from './text.js'
+import { INDEX, LABELS, PLAN, RECALL, RESULT } from './prompts.js'
 
 function quoted(label, text) {
   // Contents may themselves contain code fences. The outside fence must be longer.
@@ -21,40 +21,94 @@ function summaryText(node) {
 }
 
 const QUOTE_LINES = 20
+/** Messages named when a text stands on more lines than that. */
+const QUOTE_PLACES = 10
 
-/** Which lines of which original a quote asks for. */
-function linesOf(session, request, members, lang, warnings) {
-  const entries = originals(session, request?.seq)
-  const t = PLAN[lang]
-  if (entries.length !== 1) throw new Error(t.quoteOne)
-  const [{ seq, message }] = entries
-  const live = session.surface.nodes.includes(seq) && !members.some(n => n.seq === seq) && t.quoteLive(seq)
-  if (live && !warnings.includes(live)) warnings.push(live)
-  const text = originalText(message)
-  const rows = text.split('\n')
-  if (request.lines === undefined && typeof request.find === 'string' && request.find.trim()) {
-    const lines = [...(search([[seq, text]], request.find).lines.get(seq)?.keys() ?? [])]
-    const wanted = request.find.trim().slice(0, 60)
-    if (!lines.length) throw new Error(t.quoteMissing(seq, wanted))
-    if (lines.length > QUOTE_LINES) throw new Error(t.quoteMany(seq, wanted, lines.length, QUOTE_LINES))
-    return { seq, message, rows, lines }
+const rowsOf = message => originalText(message).split('\n')
+
+/**
+ * The lines with a text, in the messages where it was said or returned. What stands nowhere there is looked for in the
+ * rest as well: calls, results of looking things up, and what DSH injects.
+ * @param {{ seq: number, message: any }[]} entries - originals, in order.
+ * @returns {{ found: Map<number, Set<number>>, absent: string[] }} line numbers by message, and the alternatives that match nothing.
+ */
+function matching(session, entries, query) {
+  const { copies } = activity(session)
+  const found = new Map()
+  const look = (texts, wanted) => {
+    const { lines, absent } = search(texts, wanted)
+    for (const [{ seq, before }, rows] of lines) for (const n of rows.keys()) found.set(seq, (found.get(seq) ?? new Set()).add(before + n))
+    return absent
   }
-  const range = lineRange(request.lines, rows.length)
+  const said = entries.filter(({ seq, message }) => !environment(message) && !copies.has(seq))
+  const absent = look(said.flatMap(({ seq, message }) => spokenText(message).map(({ text, before }) => [{ seq, before }, text])), query)
+  if (found.size && !absent.length) return { found, absent }
+  return { found, absent: look(entries.map(({ seq, message }) => [{ seq, before: 0 }, originalText(message)]), found.size ? absent : query) }
+}
+
+/** Lines of one message by their numbers; the whole message without them. */
+function byNumber(session, seq, lines, t) {
+  const entries = originals(session, seq)
+  if (entries.length !== 1) throw new Error(t.quoteOne(seq))
+  const [{ message }] = entries
+  const rows = rowsOf(message)
+  const range = lineRange(lines, rows.length)
   if (!range || range.offset) throw new Error(t.quoteRange(seq, rows.length))
-  return { seq, message, rows, lines: Array.from({ length: range.to - range.from + 1 }, (_, i) => range.from + i) }
+  return [{ ...entries[0], rows, lines: Array.from({ length: range.to - range.from + 1 }, (_, i) => range.from + i) }]
+}
+
+/** Lines with a text, wherever it stands in the given originals. A line that several messages share, such as an error in every run, is taken where it stands first. */
+function byText(session, entries, find, seq, lang, warnings) {
+  const t = PLAN[lang]
+  const text = oneLine(find, 60)
+  const { found, absent } = matching(session, entries, find)
+  if (!found.size) throw new Error(t.quoteMissing(text, seq))
+  if (absent.length) warnings.push(RECALL[lang].absentWords(oneLine(absent.join(INDEX[lang].separator), 200)))
+  const seen = new Set()
+  const blocks = []
+  for (const entry of entries.filter(entry => found.has(entry.seq))) {
+    const rows = rowsOf(entry.message)
+    const lines = [...found.get(entry.seq)].filter(n => !seen.has(rows[n - 1].trim()))
+    for (const n of lines) seen.add(rows[n - 1].trim())
+    if (lines.length) blocks.push({ ...entry, rows, lines })
+  }
+  const total = blocks.reduce((sum, { lines }) => sum + lines.length, 0)
+  if (total > QUOTE_LINES) {
+    const places = blocks.slice(0, QUOTE_PLACES).map(block => t.quotePlace(block.seq, block.lines.length)).join(INDEX[lang].separator)
+    throw new Error(t.quoteMany(text, total, QUOTE_LINES, places, blocks.length > QUOTE_PLACES ? blocks.length : 0))
+  }
+  return blocks
+}
+
+/** What one quote asks for, by message. */
+function linesOf(session, request, range, lang, warnings) {
+  const t = PLAN[lang]
+  // A model that fills in every field leaves null where it has nothing to say.
+  const { seq, find, lines } = Object.fromEntries(Object.entries(typeof request === 'string' ? { find: request } : request ?? {}).filter(([, value]) => value !== null))
+  if (lines !== undefined || find === undefined) {
+    if (seq === undefined) throw new Error(t.quoteForm)
+    return byNumber(session, seq, lines, t)
+  }
+  if (typeof find !== 'string' || !find.trim()) throw new Error(t.quoteForm)
+  const entries = seq === undefined ? range : originals(session, seq)
+  if (!entries.length) throw new Error(t.quoteOne(seq))
+  return byText(session, entries, find, seq, lang, warnings)
 }
 
 /**
  * Quotes in the order they were asked for. Those of one message become one block, so that no line is there twice.
  * @returns {{ label: string, lines: number, text: string, block: string }[]} ready to be placed, and to be shown in a preview.
  */
-function quotesOf(session, requests, members, lang, warnings) {
+function quotesOf(session, requests, range, members, lang, warnings) {
   const bySeq = new Map()
   for (const request of requests) {
-    const { seq, message, rows, lines } = linesOf(session, request, members, lang, warnings)
-    const known = bySeq.get(seq) ?? { message, rows, lines: new Set() }
-    for (const line of lines) known.lines.add(line)
-    bySeq.set(seq, known)
+    for (const { seq, message, rows, lines } of linesOf(session, request, range, lang, warnings)) {
+      const live = session.surface.nodes.includes(seq) && !members.some(n => n.seq === seq) && PLAN[lang].quoteLive(seq)
+      if (live && !warnings.includes(live)) warnings.push(live)
+      const known = bySeq.get(seq) ?? { message, rows, lines: new Set() }
+      for (const line of lines) known.lines.add(line)
+      bySeq.set(seq, known)
+    }
   }
   return [...bySeq].map(([seq, { message, rows, lines }]) => {
     const sorted = [...lines].sort((a, b) => a - b)
@@ -64,39 +118,13 @@ function quotesOf(session, requests, members, lang, warnings) {
   })
 }
 
-function dialogue(session, entries, snapshot, warnings) {
-  const { lang, estimate } = snapshot
-  const rows = []
-  const bySeq = new Map()
-  for (const { seq, message } of entries) {
-    bySeq.set(seq, message)
-    appendOutline(rows, seq, message)
-  }
-  if (!rows.some(r => r.role !== 'tool')) throw new Error(PLAN[lang].noDialogue)
-  let index = 0
-  return rows.map(row => {
-    if (row.role === 'tool') {
-      while (index < entries.length && entries[index].seq < row.seq) index++
-      const start = index
-      while (index < entries.length && entries[index].seq <= row.end) index++
-      const facts = factLine(factsFor(session, entries.slice(start, index)), lang)
-      return [`seq ${seqRange(row.seq, row.end)}`, toolSummary(row), facts].filter(Boolean).join(' · ')
-    }
-    const message = bySeq.get(row.seq)
-    const text = blocksText(message.content)
-    const cost = estimate(message)
-    if (row.role === 'user' && cost >= 2000) warnings.push(PLAN[lang].longMessage(row.seq, fmtCompact(cost)))
-    return quoted(`${speaker(message, lang)} · seq ${row.seq}`, text)
-  }).join('\n')
-}
-
 /** Build one prospective replacement, preserving source attribution and its real size ceiling. */
 export function compose(session, snapshot, members, action) {
   const { lang } = snapshot
   const entries = originalRange(session, members)
   const prior = members.filter(n => n.kind === 'checkpoint')
   const parts = []
-  const quotes = []
+  const asked = [action.quotes ?? []].flat()
   const warnings = []
   const kind = action.action
   if (kind === 'add') {
@@ -104,13 +132,10 @@ export function compose(session, snapshot, members, action) {
     parts.push(summaryText(prior[0]), RESULT[lang].supplement)
     if (/^<recent-messages>/m.test(blocksText(prior[0].message.content))) warnings.push(PLAN[lang].recentOmitted)
   }
-  if (kind === 'dialogue') parts.push(dialogue(session, entries, snapshot, warnings))
   if (typeof action.text === 'string' && action.text.trim()) parts.push(action.text.trim())
-  if (action.quotes !== undefined) {
-    if (!Array.isArray(action.quotes) || !['summarize', 'add'].includes(kind)) throw new Error(PLAN[lang].quoteOps)
-    quotes.push(...quotesOf(session, action.quotes, members, lang, warnings))
-    parts.push(...quotes.map(quote => quote.block))
-  }
+  if (asked.length && kind !== 'summarize' && kind !== 'add') throw new Error(PLAN[lang].quoteOps)
+  const quotes = quotesOf(session, asked, entries, members, lang, warnings)
+  parts.push(...quotes.map(quote => quote.block))
   const originalTokens = entries.reduce((sum, item) => sum + snapshot.estimate(item.message), 0)
   const facts = factLine(factsFor(session, entries), lang)
   const time = session.eventAt(entries[0]?.seq ?? members[0].seq)?.time

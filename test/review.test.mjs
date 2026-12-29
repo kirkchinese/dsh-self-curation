@@ -89,7 +89,7 @@ test('reserved tags in notes cannot terminate a summary or a later add', on({ sc
   assert.match(all(h), /要点二[\s\S]*BODY-KEEP[\s\S]*补充一句/)
 }))
 
-const dialogue = { action: 'dialogue', segment: 'S1' }
+const fetch = { action: 'summarize', segment: 'S1', text: '取回原话', quotes: [3, 11, 19, 27].map(seq => ({ seq })) }
 const grow = (script, body) => on({
   turns: 1, filler: 'q'.repeat(6000), curation: { thresholdTokens: 9000 },
   script: [reply(mark({ ...drop('S1'), to_segment: 'S8' }), DONE), ...script],
@@ -104,10 +104,10 @@ const grow = (script, body) => on({
 })
 
 test('growth is warned about in mark and preview; confirming needs a later reply', grow([
-  reply(mark(dialogue), cmd({ op: 'preview' }), DONE, DONE), DONE,
+  reply(mark(fetch), cmd({ op: 'preview' }), DONE, DONE), DONE,
 ], async (h, planOf) => {
   const plan = planOf({ compactsAt: 50000 })
-  assert.match(plan.mark([dialogue]), /整理后上下文变大（.* → .*）/)
+  assert.match(plan.mark([fetch]), /整理后上下文变大（.* → .*）/)
   assert.match(plan.preview(), /整理后上下文变大/)
   assert.ok(plan.projectedTotal() > plan.totalBefore)
   await h.curate()
@@ -119,11 +119,11 @@ test('growth is warned about in mark and preview; confirming needs a later reply
 }))
 
 test('growth into the DSH line or beyond capacity is blocked, even on repeated done or stall', grow([
-  reply(mark(dialogue), DONE), DONE, DONE, DONE, DONE, DONE, DONE, DONE,
+  reply(mark(fetch), DONE), DONE, DONE, DONE, DONE, DONE, DONE, DONE,
 ], async (h, planOf) => {
   for (const policy of [{ compactsAt: 9000 }, { compactsAt: null, window: 9000 }, { window: 1000000, next: { window: 9000 } }]) {
     const plan = planOf(policy)
-    plan.mark([dialogue])
+    plan.mark([fetch])
     for (let n = 0; n < 2; n++) {
       assert.match(plan.done(), /会立即触发 DSH 压缩或超出窗口，done 未生效/)
       assert.equal(plan.committed, false)

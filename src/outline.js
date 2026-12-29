@@ -1,4 +1,4 @@
-/** Shared, compact descriptions of the dialogue and tool runs. @module outline */
+/** Shared, compact descriptions of messages and tool runs. @module outline */
 import { blocksText, oneLine, toolCallsOf } from './text.js'
 import { FACTS, INDEX } from './prompts.js'
 

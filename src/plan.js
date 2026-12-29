@@ -276,7 +276,7 @@ export class CurationPlan {
     const t = this.text
     if (action === null || typeof action !== 'object') throw new Error(t.actionObject)
     const kind = action.action
-    if (!['summarize', 'add', 'dialogue', 'drop', 'keep'].includes(kind)) throw new Error(t.badAction)
+    if (!['summarize', 'drop', 'add', 'keep'].includes(kind)) throw new Error(t.badAction)
     const { startIdx, endIdx } = this.resolveRange(action)
     const { snapshot } = this
     const { nodes } = snapshot
@@ -296,7 +296,7 @@ export class CurationPlan {
     const { text, facts, quotes, originalTokens, rewritten, warnings, time } = compose(this.session, snapshot, members, action)
     // Notes in the range are neither summarized nor gone: they are placed again.
     const notesTokens = members.filter(({ seq }) => this.carried.has(seq)).reduce((sum, node) => sum - this.withNotes(node, this.carried.get(node.seq)).delta, 0)
-    if ((kind === 'summarize' || kind === 'add') && !action.quotes?.length && !(typeof action.text === 'string' && action.text.trim())) throw new Error(t.needText(kind))
+    if ((kind === 'summarize' || kind === 'add') && !quotes.length && !(typeof action.text === 'string' && action.text.trim())) throw new Error(t.needText(kind))
     const rangeTokens = this.rangeTokens(startIdx, endIdx)
     const ownRange = rangeTokens - notesTokens
     const returningTokens = nodes.slice(startIdx, endIdx + 1).reduce((total, node) => total + (node.returns ? node.tokens : 0), 0)
@@ -417,7 +417,7 @@ export class CurationPlan {
  * @property {number} endSeq - last shadowed surface seq.
  * @property {number} spanLow - first original log seq the range stands for.
  * @property {number} spanHigh - last original log seq the range stands for.
- * @property {'summarize'|'add'|'dialogue'|'drop'} action - what replaces the range.
+ * @property {'summarize'|'add'|'drop'} action - what replaces the range.
  * @property {string} text - what replaces the range: the model's text with its quotes.
  * @property {string} written - the model's text alone.
  * @property {{ label: string, lines: number, text: string }[]} quotes - the originals it quotes.

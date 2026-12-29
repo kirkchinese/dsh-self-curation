@@ -1,10 +1,13 @@
 /** Exercise quote selection through mark and the next visible replacement, not a test-only matcher. */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { makeHost, personSays } from './host.mjs'
 import { cmd } from './helpers.mjs'
 import { buildSnapshot } from '../src/snapshot.js'
 import { CurationPlan } from '../src/plan.js'
+import { compose } from '../src/excerpts.js'
+import { replaceRanges } from '../src/transaction.js'
 
 const lines = [
   '  Retry limit = 63  ', 'next line', 'not quoted', 'Retry again', 'Retry again twice: Retry',
@@ -63,7 +66,7 @@ test('several quotes of one message become one block without a repeated line, an
 test('quotes.find refuses missing text and more than 20 matching lines without making a mark', on(quote => {
   const missing = quote({ find: 'absent' })
   assert.equal(missing.text, undefined)
-  assert.match(missing.report, /中没有匹配「absent」的行。/)
+  assert.match(missing.report, /seq \d+ 中没有匹配「absent」的行；省略 seq 时，在标记范围内查找。/)
   const long = quote({ find: 'repeated' })
   assert.equal(long.text, undefined)
   assert.match(long.report, /21 行.*最多引用 20 行/)
@@ -98,4 +101,130 @@ test('add with quotes.find recovers matching original lines from a prior replace
   assert.doesNotMatch(h.messages()[1].content[0].text, /Retry limit/)
   await h.curate()
   assert.match(h.messages()[1].content[0].text, /原来的结论[\s\S]*seq 3 \| 第 2 行\][\s\S]*\n  Retry limit: 63  \n/)
+})
+
+/** A conversation in which the same port is agreed on, searched for, found, reported, looked up again and repeated. */
+const talk = body => async (t) => {
+  const h = await makeHost({ idle: true, turns: 1, curation: { protectTailTokens: 0, segmentTokens: 24000 } })
+  t.after(() => h.dispose())
+  const { session, engine } = h
+  const block = text => [{ type: 'text', text }]
+  const add = (type, data) => session.append(type, data, { surfaceOp: 'append' }).seq
+  let n = 0
+  const run = (name, args, result) => {
+    const callId = `talk-${++n}`
+    const call = add('assistant/message', { turn: 2, step: 1, message: createAssistantMessage({ content: [...block(`步骤 ${n}`), { type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }], source: { provider: 'fake', model: 'fake' } }), stream: [] })
+    session.append('tool/call', { turn: 2, step: 1, callId, name, arguments: JSON.stringify(args) })
+    return { call, result: add('tool/result', { turn: 2, step: 1, message: createToolResultMessage({ callId, content: block(result), isError: false }) }) }
+  }
+  session.append('turn/start', { turn: 2 })
+  session.append('step/start', { turn: 2, step: 1 })
+  const at = { user: add('user/message', personSays('开头\n约定：端口 8443 不变')) }
+  at.meter = add('user/message', createUserMessage({ content: block('[METER | ctx=8443k/900k] 端口 8443'), source: { kind: 'runtime-meter', form: 'notice', summary: 'x' } }))
+  at.grep = run('bash', { command: 'grep -rn "端口 8443" notes' }, 'a.txt:3: 端口 8443\n别的内容\nb.txt:9: 端口 8443 已占用')
+  at.recall = run('recall_context', { find: '端口 8443' }, '2 | 约定：端口 8443 不变')
+  at.long = run('read', { path: 'log' }, Array.from({ length: 15 }, (_, i) => `row ${i}`).join('\n'))
+  at.longer = run('read', { path: 'log2' }, Array.from({ length: 18 }, (_, i) => `row ${i + 10}`).join('\n'))
+  at.answer = add('assistant/message', { turn: 2, step: 1, message: createAssistantMessage({ content: block(`  约定：端口 8443 不变\n${'长'.repeat(4000)}`), source: { provider: 'fake', model: 'fake' } }), stream: [] })
+  session.append('step/end', { turn: 2, step: 1 })
+  session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  h.addTurn(3)
+  const size = engine.sizeUp(session, session.requestHeader())
+  const mark = (quotes, lang = 'zh') => {
+    const plan = new CurationPlan({ session, snapshot: buildSnapshot(session, size, engine.curation, { window: 1000000, lang }), policy: {} })
+    const report = plan.mark([{ action: 'summarize', from_seq: at.user, to_seq: at.answer, quotes }])
+    return { report, text: plan.marks[0]?.text }
+  }
+  await body(mark, at, h)
+}
+const block = (who, seq, lines, ...rows) => [`[原文 | ${who} | seq ${seq} | 第 ${lines} 行]`, '```', ...rows, '```'].join('\n')
+
+test('a quote without seq takes the matching lines of the range, where they were said or returned', talk((mark, at) => {
+  const { text, report } = mark([{ find: '端口 8443' }])
+  assert.equal(text, [
+    block('用户', at.user, '2', '约定：端口 8443 不变'),
+    block('工具', at.grep.result, '1、3', 'a.txt:3: 端口 8443', '…', 'b.txt:9: 端口 8443 已占用'),
+  ].join('\n'), 'neither what DSH injected, nor the call that searched for it, nor what was looked up again, nor the same line a second time')
+  assert.match(report, /，引用 3 行\n/)
+  assert.equal(mark(['8443 已占用']).text, block('工具', at.grep.result, '3', 'b.txt:9: 端口 8443 已占用'), 'a text alone is one to find')
+  assert.equal(mark([{ seq: at.user }]).text, block('用户', at.user, '1-2', '开头', '约定：端口 8443 不变'), 'a number alone is the whole message')
+  assert.equal(mark([{ seq: at.recall.result, find: '端口' }]).text, block('工具', at.recall.result, '1', '2 | 约定：端口 8443 不变'), 'a message that is named is searched, whatever it is')
+  assert.equal(mark({ find: '8443 已占用' }).text, mark(['8443 已占用']).text)
+}))
+
+test('a quote without seq falls back to calls, looked-up lines and injected messages for what stands nowhere else', talk((mark, at) => {
+  assert.equal(mark([{ find: 'grep -rn' }]).text, block('助手', at.grep.call, '2', '→ bash({"command":"grep -rn \\"端口 8443\\" notes"})'))
+  assert.equal(mark([{ find: 'ctx=8443k' }]).text, block('runtime-meter', at.meter, '1', '[METER | ctx=8443k/900k] 端口 8443'))
+  const mixed = mark([{ find: '已占用|grep -rn|nowhere' }])
+  assert.match(mixed.text, /→ bash\([^]*8443 已占用/)
+  assert.match(mixed.report, /^1 概括 .*，引用 2 行\n注意：没有匹配：nowhere。\n/)
+}))
+
+test('a quote that names nothing usable leaves the range unmarked and says what to change', talk((mark, at) => {
+  const refused = (quotes, wanted, lang) => {
+    const { text, report } = mark(quotes, lang)
+    assert.equal(text, undefined)
+    assert.match(report, wanted)
+  }
+  refused([{ find: 'nowhere' }], /^1 失败：标记范围内没有匹配「nowhere」的行。\n/)
+  refused([{ find: 'nowhere' }], /^1 failed: No line of the marked range matches “nowhere”\.\n/, 'en')
+  for (const quote of [{}, { lines: '1' }, { lines: '1', find: '端口' }, { find: ' ' }, null, 7]) refused([quote], /quotes 的每一项写 find 或 seq；写了 seq，可以再加 find 或 lines。/)
+  refused([{ seq: at.user + 100000, find: '端口' }], /seq \d+ 不是一条原文消息；省略 seq 时，find 在标记范围内查找。/)
+  refused([{ seq: at.user, lines: '9' }], /共 2 行，lines 应为其中的完整行。/)
+  refused([{ find: 'row' }], new RegExp(`有 28 行匹配「row」，一项最多引用 20 行：seq ${at.long.result} 15 行、seq ${at.longer.result} 13 行。更长的文字、seq 或 lines 可以缩小范围。`))
+  assert.match(mark([{ seq: at.long.result, find: 'row' }]).report, /，引用 15 行/)
+}))
+
+test('quotes reach the originals behind an earlier summary, by the range or by its number', talk((mark, at, h) => {
+  const { session, engine } = h
+  const plan = () => new CurationPlan({ session, snapshot: buildSnapshot(session, engine.sizeUp(session, session.requestHeader()), engine.curation, { window: 1000000, lang: 'zh' }), policy: {} })
+  const first = plan()
+  first.mark([{ action: 'summarize', from_seq: at.user, to_seq: at.answer, text: '端口的约定' }])
+  const [change] = first.marks
+  const seqs = session.surface.nodes.filter(seq => seq >= at.user && seq <= at.answer)
+  const [{ replacementSeq: summary }] = replaceRanges({ session, meter: h.ctx.get('tokenMeter'), items: [{ seqs, content: first.contentOf(change), summary: [{ type: 'text', text: first.replacementOf(change, undefined, true) }], provider: 'fake', model: 'fake' }] })
+  const next = plan()
+  const wanted = block('用户', at.user, '2', '约定：端口 8443 不变')
+  for (const quotes of [[{ find: '约定' }], [{ seq: summary, find: '约定' }]]) {
+    assert.match(next.mark([{ action: 'add', from_seq: summary, quotes }]), /引用 1 行/)
+    assert.ok(next.marks[0].text.includes(`补充：\n${wanted}`))
+  }
+  assert.match(next.mark([{ action: 'add', from_seq: summary, quotes: [{ seq: summary, lines: '1' }] }]), /不是一条原文消息/)
+}))
+
+/** Quotes from messages of the assistant given by their content, numbered from 0. */
+const quoteFrom = (messages, ...quotes) => {
+  const events = messages.map(content => ({ type: 'assistant/message', data: {}, message: { role: 'assistant', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content } }))
+  const session = { seq: events.length, surface: { nodes: events.map((_, seq) => seq) }, eventAt: seq => events[seq], deriveEventMessage: event => event.message }
+  return compose(session, { lang: 'zh', estimate: () => 1 }, events.map((_, seq) => ({ seq })), { action: 'summarize', quotes }).text
+}
+const says = text => ({ type: 'text', text })
+const calls = args => ({ type: 'tool-call', name: 'bash', arguments: args })
+
+test('calls are told apart by what they are, not by how a line looks', () => {
+  assert.equal(quoteFrom([[says('answer'), calls('{\n  "command": "ALPHA"\n}')], 'ALPHA was here'], 'ALPHA'), block('助手', 1, '1', 'ALPHA was here'))
+  assert.equal(quoteFrom(['→ bash(ALPHA)', 'ALPHA was here'], 'ALPHA'), [block('助手', 0, '1', '→ bash(ALPHA)'), block('助手', 1, '1', 'ALPHA was here')].join('\n'))
+  const between = [[says('before'), calls('{"command":"foo"}'), says('after\nend')]]
+  assert.throws(() => quoteFrom(between, 'before\n\nafter'), /没有匹配/, 'nothing stands between them but the call')
+  assert.equal(quoteFrom(between, 'end'), block('助手', 0, '4', 'end'), 'numbered as read shows them')
+  assert.equal(quoteFrom([[says('one'), says('two')]], 'one\ntwo'), block('助手', 0, '1-2', 'one', 'two'))
+})
+
+test('a text with | that stands only in a call is looked for as a whole', () => {
+  assert.equal(quoteFrom([[calls('{"command":"alpha | beta"}'), calls('{"command":"alpha"}')]], 'alpha | beta'), block('助手', 0, '1', '→ bash({"command":"alpha | beta"})'))
+  assert.equal(quoteFrom([[calls('{"command":"|"}')]], '|'), block('助手', 0, '1', '→ bash({"command":"|"})'))
+  assert.equal(quoteFrom(['alpha', [calls('{"command":"beta|gamma"}'), calls('{"command":"gamma"}')]], 'alpha|beta|gamma'), [block('助手', 0, '1', 'alpha'), block('助手', 1, '1-2', '→ bash({"command":"beta|gamma"})', '→ bash({"command":"gamma"})')].join('\n'), 'what is left of it one by one')
+})
+
+test('a repeated line is left out of later messages only, never from the middle of one', () => {
+  for (const quote of ['x\n  x\ny', { seq: 0, find: 'x\n  x\ny' }]) assert.equal(quoteFrom(['x\n  x\ny'], quote), block('助手', 0, '1-3', 'x', '  x', 'y'))
+  assert.equal(quoteFrom(['x 1\nx 2', ' x 2\nx 3'], 'x'), [block('助手', 0, '1-2', 'x 1', 'x 2'), block('助手', 1, '2', 'x 3')].join('\n'))
+  assert.throws(() => quoteFrom(Array.from({ length: 11 }, (_, i) => `item ${i}\nitem ${i + 11}`), 'item'), /有 22 行匹配「item」，一项最多引用 20 行：seq 0 2 行、.*、seq 9 2 行 等 11 条消息。/)
+  assert.throws(() => quoteFrom([Array(21).fill('x').join('\n')], 'x'), /有 21 行匹配「x」，一项最多引用 20 行：seq 0 21 行。/, 'every line counts')
+})
+
+test('fields left empty do not turn a quote into the whole message', () => {
+  assert.equal(quoteFrom(['a\nb\nc'], { seq: 0, lines: null, find: 'b' }), block('助手', 0, '2', 'b'))
+  assert.equal(quoteFrom(['a\nb\nc'], { seq: null, lines: null, find: 'b' }), block('助手', 0, '2', 'b'))
+  for (const quote of [{ seq: 0, find: ' ' }, { seq: 0, find: 17 }]) assert.throws(() => quoteFrom(['a\nb\nc'], quote), /quotes 的每一项/)
 })

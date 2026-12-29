@@ -64,13 +64,13 @@ function addOriginals(h) {
   return h.session.surface.nodes.filter(seq => seq >= first)
 }
 
-for (const action of ['add', 'summarize', 'dialogue']) {
+for (const action of ['add', 'summarize']) {
   test(`a second curation can ${action} from originals, undo as a whole and restore one passage`, async t => {
     const mark = (...actions) => [cmd({ op: 'mark', actions }), cmd({ op: 'done' })].join('\n')
     const first = mark({ action: 'summarize', segment: 'S1', text: '上次的判断' }, { action: 'drop', segment: 'S2', text: '已完成' })
-    const second = action === 'dialogue' ? { action, segment: 'S1', text: '保留对话' } : {
+    const second = {
       action, segment: 'S1', ...(action === 'summarize' ? { to_segment: 'S2' } : {}),
-      text: '取回原话：' + '保留接口验收及异常处理约定。'.repeat(12), quotes: [{ seq: 3, lines: '2-2' }],
+      text: '取回原话：' + '保留接口验收及异常处理约定。'.repeat(12), quotes: [{ find: '早期约定' }],
     }
     const script = [first, cmd({ op: 'view', segments: ['S1'] }), cmd({ op: 'read', seq: 3, lines: '2' }), `${cmd({ op: 'notes', text: '本轮进展' })}\n${mark(second)}`, cmd({ op: 'done' })]
     const h = await host(t, { turns: 0, script, filler: '\n  早期约定 #A-204  \n' + 'x'.repeat(2000), curation: { segmentTokens: 50000, protectTailTokens: 0 } })
@@ -89,7 +89,6 @@ for (const action of ['add', 'summarize', 'dialogue']) {
     assert.ok(change.replacementTokens > change.rangeTokens)
     assert.ok(change.text.includes('  早期约定 #A-204  '))
     assert.equal(change.text.includes('上次的判断'), action === 'add')
-    if (action === 'dialogue') assert.doesNotMatch(change.text, /旧日志/)
     assert.match(recall(h.session, { seq: change.replacementSeq }), /早期约定/)
     assert.match(recall(h.session, { seq: 3, lines: '2' }), /早期约定/)
     assert.equal(activity(h.session).points.length, 2)

@@ -14,9 +14,11 @@ Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1). In Plugins → Add plu
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.6`.
+To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.7`.
 
-The first installation needs no restart. Refresh the page, and Curate appears next to the message box. To upgrade, run the command again, restart DSH, then refresh. After an upgrade, the first request of an existing conversation may reread all of it, particularly on Claude.
+The first installation needs no restart. Refresh the page, and Curate appears next to the message box.
+
+**To upgrade**: if you installed it on the command line, run the command above again. In the web page, uninstall it on the plugin page first, then add it once more. Settings and curation records stay. Then restart DSH and refresh the page. Adding it again without uninstalling reports an error, and installing another plugin later may bring the old version back. After an upgrade, the first request of an existing conversation may reread all of it, particularly on Claude.
 
 DSH's own compaction stays available. It takes over when a curation did not work out and the context gets close to the limit, and `/compact` still works.
 

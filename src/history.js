@@ -307,8 +307,29 @@ export function page(header, rows, lines, lang, numbered = false, limit = PAGE_B
   return out
 }
 
+const visible = block => block.type === 'text' || block.type === 'tool-call'
+
 /** Select only the visible textual part of a message, not reasoning, media or replay metadata. */
-export const originalText = message => nodeText({ message: { content: message.content.filter(b => b.type === 'text' || b.type === 'tool-call') } })
+export const originalText = message => nodeText({ message: { content: message.content.filter(visible) } })
+
+/**
+ * What a message says, without its calls.
+ * @returns {{ text: string, before: number }[]} each passage between calls, and how many lines of {@link originalText} come before it.
+ */
+export function spokenText(message) {
+  const out = []
+  let before = 0
+  let open = false
+  for (const block of message.content.filter(visible)) {
+    const text = nodeText({ message: { content: [block] } })
+    if (!text) continue
+    if (block.type === 'tool-call') open = false
+    else if (open) out.at(-1).text += `\n${text}`
+    else { out.push({ text, before }); open = true }
+    before += text.split('\n').length
+  }
+  return out
+}
 
 /** A long line, cut around the match. */
 function around(row, column) {

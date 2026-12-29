@@ -14,9 +14,11 @@
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-想固定在某个版本，在后面加上标签，例如 `github:kirkchinese/dsh-self-curation#v1.0.0-rc.6`。
+想固定在某个版本，在后面加上标签，例如 `github:kirkchinese/dsh-self-curation#v1.0.0-rc.7`。
 
-第一次装不用重启 DSH，刷新网页后，输入框旁会出现「整理」。升级时再运行一次上面的命令，然后重启 DSH、刷新网页；升级后，已有对话的第一次请求可能要重读全文，尤其是 Claude。
+第一次装不用重启 DSH，刷新网页后，输入框旁会出现「整理」。
+
+**升级**：用命令行装的，再运行一次上面的命令；在网页里，先到插件页卸载，再添加一次。设置和整理记录都会留着。然后重启 DSH、刷新网页。不卸载、直接再添加一次会报错，之后装别的插件时还可能退回旧版。升级后，已有对话的第一次请求可能要重读全文，尤其是 Claude。
 
 DSH 自带的压缩仍在原处：整理没成功、上下文又接近上限时，由它兜底；`/compact` 照常可用。
 
