@@ -108,7 +108,7 @@ test('an oversized archive falls back to the session log, without failing the cu
   const last = await host.lastRecord()
   assert.equal(last.outcome, 'done')
   assert.equal(await archiveOf(host), undefined)
-  assert.match(JSON.stringify(host.messages()), /原文仍在会话记录里/)
+  assert.match(JSON.stringify(host.messages()), /原文仍在会话记录中/)
   assert.equal((await engine.storage.summary()).full, true)
   await engine.records.save({ ...record, rounds: [{ transcript: ['x'.repeat(1100000)] }] })
   assert.equal((await engine.records.get('offline', record.id)).rounds[0].transcript, undefined)

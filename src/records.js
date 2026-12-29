@@ -73,8 +73,11 @@ export function summarizeRecord(record) {
     steps: rounds.reduce((total, round) => total + (round.steps ?? 0), 0),
     summarized: marks.filter(mark => mark.action !== 'drop').length,
     dropped: marks.filter(mark => mark.action === 'drop').length,
+    notesChanged: rounds.some(round => round.notesMoved !== undefined),
     failed: rounds.reduce((total, round) => total + (round.failed ?? []).length, 0),
     folded: rounds.some(round => (round.folded ?? []).length > 0),
+    spaceUsed: Math.max(0, ...rounds.map(round => round.spaceUsed ?? 0)),
+    space: Math.max(0, ...rounds.map(round => round.initialRoom ?? 0)),
     usage: record.usage,
     route: record.route,
     error: record.error,
@@ -88,7 +91,7 @@ export function summarizeRecord(record) {
  * @typedef {object} SessionState
  * @property {boolean | null} automatic - whether a person wants it curated without being asked; null leaves that to the plugin setting.
  * @property {boolean} requested - a person or the model asked for a curation that has not run yet.
- * @property {{ when: 'now' | 'turn_end', turn: number | null, notes: string, checkpoint?: boolean, point?: number } | null} modelRequest - only for a queued model request.
+ * @property {{ when: 'next_step' | 'turn_end', turn: number | null, notes: string, checkpoint?: boolean, point?: number, edited?: boolean } | null} modelRequest - only for a queued model request.
  * @property {number | null} lastSize - after curation, for the model request cooldown even below the automatic threshold.
  * @property {number} [heldAt] - event count when the hold began, to notice a later external compaction.
  * @property {string} note - what they asked for, in their words; empty without a request.
@@ -227,6 +230,15 @@ export class RecordStore {
     if (known !== undefined) return known
     const loading = readFile(join(this.sessionDir(sessionId), STATE_FILE), 'utf8')
       .then(text => ({ ...DEFAULT_STATE, ...JSON.parse(text) }))
+      .then(state => {
+        // rc.4 stored `now`. A save-only timing must never become a queued curation.
+        if (state.modelRequest?.when === 'now') state.modelRequest.when = 'next_step'
+        if (['later', 'none'].includes(state.modelRequest?.when)) {
+          state.modelRequest = null
+          state.requested = false
+        }
+        return state
+      })
       .then(state => (typeof state.automatic === 'boolean' ? state : { ...state, automatic: null }))
       .catch(() => DEFAULT_STATE)
     loading.then(state => this.choices.set(sessionId, state.automatic))

@@ -7,29 +7,23 @@
 
 import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { rangeBySeq, spanOver } from './snapshot.js'
-import { blocksText, fmtTokens, oneLine } from './text.js'
+import { blocksText, fmtCompact, oneLine, seqRange } from './text.js'
 import { stamp } from './history.js'
-import { checkNotes, compose, safeBody } from './excerpts.js'
-
-/**
- * What every replacement message opens with. It has the user role, so it must
- * say that nobody is speaking. `<compacted-summary>` is the tag DSH's own
- * compaction uses, which keeps what is inside one when it condenses it again.
- */
-const FRAME = {
-  zh: self => `（这条消息是${self ? '你' : ''}在整理上下文时写的，不是用户刚说的话。这里只是概括，没写到的不等于没说过。细节以原文为准。）`,
-  en: self => `(${self ? 'You wrote this message' : 'This message was written'} during curation. It is not new user input. This is only a summary; what it leaves out may still have been said. Check the originals for details.)`,
-}
+import { checkNotes, compose } from './excerpts.js'
+import { notesBlock, withNotes } from './notes.js'
+import { INDEX, LABELS, PLAN, RESULT, ROOM } from './prompts.js'
 
 /**
  * The message content that takes the place of a curated range.
  * @param {string} body - the replacement body.
  * @param {'zh'|'en'} lang - language of the frame.
  * @param {boolean} [self] - the conversation's own model wrote it.
+ * @param {boolean} [full] - this replacement carries the explanatory frame.
+ * @param {boolean} [recall] - recall_context is available in the conversation.
  * @returns {{ type: 'text', text: string }[]} content blocks.
  */
-export function frameReplacement(body, lang, self = true, full = true) {
-  const intro = full ? `${(FRAME[lang] ?? FRAME.zh)(self)}\n` : ''
+export function frameReplacement(body, lang, self = true, full = true, recall = false) {
+  const intro = full ? `${RESULT[lang].frame(self, recall)}\n` : ''
   return [{ type: 'text', text: `${intro}<compacted-summary>\n${body}\n</compacted-summary>` }]
 }
 
@@ -39,69 +33,6 @@ const ARCHIVE_PLACEHOLDER = '/home/user/.dsh/data/self-curation/archive/session-
 /** Upper bound on marks in one plan. */
 const MAX_MARKS = 400
 
-const TEXT = {
-  zh: {
-    heading: dropped => `【自整理·${dropped ? '省略' : '概括'}】`,
-    archive: path => `原文存档：${path}`,
-    noArchive: '原文仍在会话记录里。',
-    large: '提醒：',
-    noSegment: id => `没有分段 ${id}`,
-    needRange: '需要 segment 或 from_seq',
-    noNodes: (from, to) => `seq ${from}–${to} 里没有当前上下文的节点`,
-    system: '系统提示不能改动',
-    protected: seq => `seq ${seq} 受保护，不能改动。请分开标记它前后的内容`,
-    split: (a, b, c, d) => `范围 seq ${a}–${b} 会把一次工具调用和它的结果拆开。可改用 seq ${c}–${d}。`,
-    badAction: 'action 只能是 summarize、add、dialogue、drop 或 keep',
-    actionObject: 'action 必须是对象',
-    needText: 'summarize 需要 text（替代原文的概括）',
-    notSmaller: (r, o) => `替代文字约 ${fmtTokens(r)} tokens（含固定框架和存档路径），不比原文 ${fmtTokens(o)} 小。写短一些，或者把范围扩大。`,
-    returns: tokens => `这一段有约 ${fmtTokens(tokens)} 是 DSH 自动放进来的内容（技能目录、项目说明、环境信息），清掉后会马上补回来，不省空间。请另选范围。`,
-    tooMany: n => `标记太多（上限 ${n}），请合并相邻范围`,
-    marked: (verb, low, high, from, to, replaced) => `${verb} seq ${low}–${high}：${fmtTokens(from)} → 约 ${fmtTokens(to)}${replaced ? `（替换了 ${replaced} 个重叠的旧标记）` : ''}`,
-    verb: { summarize: '概括', add: '补充', dialogue: '只留对话', drop: '省略' },
-    undone: (n, low, high) => (n === 0 ? `seq ${low}–${high} 本来就是原样保留` : `撤销了 ${n} 个标记，seq ${low}–${high} 恢复原样保留`),
-    needActions: 'mark 需要非空的 actions 数组',
-    failed: message => `失败：${message}`,
-    status: (projected, before) => `当前预计整理后约 ${fmtTokens(projected)} tokens（整理前 ${fmtTokens(before)}）。`,
-    preview: status => `草稿纸：整理后的上下文（按顺序）。${status}`,
-    head: tokens => `[系统提示] 原样保留 ${fmtTokens(tokens)}`,
-    kept: '原样',
-    part: id => `${id} 的一部分`,
-    tail: '受保护·原样',
-    done: (s, d, before, after) => `已完成：概括 ${s} 处、省略 ${d} 处，约 ${fmtTokens(before)} → ${fmtTokens(after)} tokens。`,
-  },
-  en: {
-    heading: dropped => `[Curated · ${dropped ? 'omitted' : 'summary'}] `,
-    archive: path => `Original archived at: ${path}`,
-    noArchive: 'The original is still in the session log.',
-    large: 'Note: ',
-    noSegment: id => `no segment ${id}`,
-    needRange: 'segment or from_seq is required',
-    noNodes: (from, to) => `no current context node in seq ${from}–${to}`,
-    system: 'the system prompt cannot be changed',
-    protected: seq => `seq ${seq} is protected. Mark the passages on each side separately`,
-    split: (a, b, c, d) => `range seq ${a}–${b} would split a tool call from its result. Use seq ${c}–${d} instead.`,
-    badAction: 'action must be summarize, add, dialogue, drop or keep',
-    actionObject: 'each action must be an object',
-    needText: 'summarize needs text (the summary that replaces the range)',
-    notSmaller: (r, o) => `the replacement is about ${fmtTokens(r)} tokens (with its fixed frame and archive path), not smaller than the original ${fmtTokens(o)}. Write less or widen the range.`,
-    returns: tokens => `about ${fmtTokens(tokens)} of this range is context DSH adds by itself (the list of skills, project instructions, environment facts). It comes back as soon as it is cut, so nothing is saved. Choose another range.`,
-    tooMany: n => `too many marks (limit ${n}); merge neighbouring ranges`,
-    marked: (verb, low, high, from, to, replaced) => `${verb} seq ${low}–${high}: ${fmtTokens(from)} → about ${fmtTokens(to)}${replaced ? ` (replaced ${replaced} overlapping marks)` : ''}`,
-    verb: { summarize: 'summarize', add: 'supplement', dialogue: 'keep dialogue', drop: 'omit' },
-    undone: (n, low, high) => (n === 0 ? `seq ${low}–${high} was already kept verbatim` : `removed ${n} marks; seq ${low}–${high} is kept verbatim again`),
-    needActions: 'mark needs a non-empty actions array',
-    failed: message => `failed: ${message}`,
-    status: (projected, before) => `Projected after curation: about ${fmtTokens(projected)} tokens (before ${fmtTokens(before)}).`,
-    preview: status => `Scratch paper: the curated context, in order. ${status}`,
-    head: tokens => `[system prompt] kept ${fmtTokens(tokens)}`,
-    kept: 'kept',
-    part: id => `part of ${id}`,
-    tail: 'protected · kept',
-    done: (s, d, before, after) => `Done: ${s} summarized, ${d} omitted, about ${fmtTokens(before)} → ${fmtTokens(after)} tokens.`,
-  },
-}
-
 /** A curation plan over one round snapshot. */
 export class CurationPlan {
   /**
@@ -110,7 +41,8 @@ export class CurationPlan {
    * @param {import('./snapshot.js').Snapshot} options.snapshot - the round snapshot.
    * @param {{ incomingTokens?: number }} options.policy - additional context of this round.
    * @param {boolean} [options.self] - the conversation's own model curates.
-   * @param {string} [options.notes] - notes that survive a scratch reset.
+   * @param {string} [options.notes] - notes of this curation, written with the request or in an earlier round.
+   * @param {any} [options.priorNotes] - the notes in the context, from `earlierNotes` or an earlier round.
    * @param {import('./history.js').Checkpoint[]} [options.checkpoints] - points to check on preview.
    * @param {string | null} [options.archiveSample] - a path as long as this session's archive paths; null when nothing is archived.
    */
@@ -119,17 +51,24 @@ export class CurationPlan {
     this.snapshot = snapshot
     this.policy = policy
     this.self = self
-    this.notes = notes
-    this.notesTime = stamp(Date.now())
+    this.notes = notes ?? (priorNotes?.earlier ? priorNotes.text : undefined)
+    /** Whether they are still those of the last curation. */
+    this.notesKept = notes === undefined && this.notes !== undefined
+    this.notesTime = this.notesKept ? priorNotes.time : stamp(Date.now())
     this.fixedNotes = fixedNotes
     this.priorNotes = priorNotes
-    this.carrier = priorNotes && snapshot.nodes.find(n => n.seq === priorNotes.entry.replacementSeq)
+    const nodeOf = entry => snapshot.nodes.find(n => n.seq === entry.replacementSeq)
+    this.carrier = priorNotes && nodeOf(priorNotes.entry)
+    /** Notes of curations before the last one, still in the context. */
+    this.outdated = (priorNotes?.outdated ?? []).map(entry => ({ entry, node: nodeOf(entry) })).filter(({ entry, node }) => entry.notesChars && node)
+    /** How much of a summary is notes, which go their own way when it is marked. */
+    this.carried = new Map([priorNotes?.entry, ...this.outdated.map(({ entry }) => entry)].filter(entry => entry?.notesChars).map(entry => [entry.replacementSeq, entry]))
     this.notesWrites = 0
     this.checkpoints = checkpoints
     this.canRecall = session.requestHeader()?.tools?.some(t => t.name === 'recall_context' || (t.name === 'run_code' && /\brecall_context\b/.test(t.description)))
-    this.framed = snapshot.nodes.filter(n => n.kind === 'checkpoint' && /^(?:（这条消息是|\((?:You wrote|This message was written))/.test(blocksText(n.message.content)))
+    this.framed = snapshot.nodes.filter(n => n.kind === 'checkpoint' && LABELS.frame.test(blocksText(n.message.content)))
     this.archiveSample = archiveSample
-    this.text = TEXT[snapshot.lang] ?? TEXT.zh
+    this.text = PLAN[snapshot.lang]
     /** @type {Mark[]} */
     this.marks = []
     this.committed = false
@@ -144,11 +83,10 @@ export class CurationPlan {
    * @returns {string} the replacement text.
    */
   replacementOf(mark, archivePath, local = false) {
-    const t = this.text
-    const head = `${t.heading(mark.action === 'drop')}seq ${mark.spanLow}–${mark.spanHigh} · ${stamp(mark.time)} · ${fmtTokens(mark.originalTokens)}`
-    const lookup = this.canRecall ? (this.snapshot.lang === 'en' ? 'Original: recall_context(seq)' : '原文：recall_context(seq)') : ''
+    const t = RESULT[this.snapshot.lang]
+    const head = t.heading(mark.action === 'drop', mark.spanLow, mark.spanHigh, stamp(mark.time), fmtCompact(mark.originalTokens))
     const archive = local || !this.canRecall ? archivePath ? t.archive(archivePath) : t.noArchive : ''
-    return [mark.notesBlock, [head, lookup].filter(Boolean).join(' · '), mark.text, mark.facts, archive].filter(Boolean).join('\n')
+    return [mark.notesBlock, head, mark.text, mark.facts, archive].filter(Boolean).join('\n')
   }
 
   /**
@@ -158,7 +96,16 @@ export class CurationPlan {
    * @returns {{ type: 'text', text: string }[]} content blocks.
    */
   contentOf(mark, archivePath) {
-    return frameReplacement(this.replacementOf(mark, archivePath), this.snapshot.lang, this.self, mark.full)
+    return frameReplacement(this.replacementOf(mark, archivePath), this.snapshot.lang, this.self, mark.full, this.canRecall)
+  }
+
+  /** The notes, unless they are still those of the last curation. */
+  get newNotes() { return this.notesKept ? undefined : this.notes }
+
+  /** What the model wrote itself, after what a person edited. */
+  get ownNotes() {
+    const { fixedNotes, notes = '' } = this
+    return fixedNotes && notes.startsWith(fixedNotes) ? notes.slice(fixedNotes.length + 1) : notes
   }
 
   /** A panel edit stays first; rewriting replaces only the model's contribution. */
@@ -166,55 +113,57 @@ export class CurationPlan {
     this.notesWrites++
     const updated = this.fixedNotes && text !== this.fixedNotes ? `${this.fixedNotes}\n${text}` : text
     if (updated === this.notes) return
-    if (!this.notes) this.revision++
+    if (!this.notes || this.notesKept) this.revision++
     this.notes = updated
+    this.notesKept = false
+    this.notesTime = stamp(Date.now())
     this.marks = this.price(this.marks)
   }
 
   get notesBlock() {
-    if (!this.notes) return undefined
-    const title = this.snapshot.lang === 'en' ? `[Curation notes · ${this.notesTime}]` : `【整理要点 · ${this.notesTime}】`
-    return `${title}\n${safeBody(this.notes)}`
+    return this.notes ? notesBlock(RESULT[this.snapshot.lang].notes(this.notesTime), this.notes) : undefined
   }
 
-  /** Later rounds edit only the notes prefix of the same curation's first replacement. */
-  notesUpdate() {
-    if (!this.carrier || this.notes === this.priorNotes.text || !this.notes) return
-    const { index, seq, message, tokens } = this.carrier
-    if (this.marks.some(m => m.startIdx <= index && index <= m.endIdx)) return
-    const { entry } = this.priorNotes
-    const prefix = this.notesBlock
-    const oldLength = entry.notesChars ? entry.notesChars + 1 : 0
-    const old = message.content[0].text
-    const start = old.indexOf('<compacted-summary>\n') + '<compacted-summary>\n'.length
-    const content = [{ type: 'text', text: old.slice(0, start) + prefix + '\n' + old.slice(start + oldLength) }]
-    const local = this.session.eventAt(entry.summarySeq).data.summary[0].text
-    const summary = [{ type: 'text', text: prefix + '\n' + local.slice(oldLength) }]
-    const replacementTokens = this.snapshot.estimate({ role: 'user', content })
-    return { seqs: [seq], content, summary, replacementTokens, notesChars: prefix.length, delta: replacementTokens - tokens }
+  /** Whether a message stays as it is, outside every mark. */
+  stays(node, marks = this.marks) { return !marks.some(m => m.startIdx <= node.index && node.index <= m.endIdx) }
+
+  /** An earlier replacement with other notes, or with none. */
+  withNotes({ seq, message, tokens }, entry, block) {
+    const { content, local } = withNotes(message.content, this.session.eventAt(entry.summarySeq).data.summary[0].text, block)
+    // Only the notes differ. What a request said about the rest still holds.
+    const delta = this.snapshot.estimate({ role: 'user', content }) - this.snapshot.estimate({ role: 'user', content: message.content })
+    return { entry, seqs: [seq], content, summary: [{ type: 'text', text: local }], replacementTokens: tokens + delta, notesChars: block?.length, delta }
+  }
+
+  /** Changes to messages outside the marks: the present notes in their place, outdated ones out of theirs. */
+  notesUpdates() {
+    const { carrier, notes, priorNotes } = this
+    const updates = []
+    if (carrier && notes && notes !== priorNotes.text && this.stays(carrier)) updates.push(this.withNotes(carrier, priorNotes.entry, this.notesBlock))
+    if (updates.length || this.marks.length) {
+      for (const { node, entry } of this.outdated) if (this.stays(node)) updates.push(this.withNotes(node, entry))
+    }
+    return updates
   }
 
   /** An unmarked earlier full notice must stay verbatim, even if a new mark precedes it. */
   price(marks) {
-    const stays = n => !marks.some(m => m.startIdx <= n.index && n.index <= m.endIdx)
-    const needsNotice = !this.framed.some(stays)
-    const already = this.carrier && stays(this.carrier)
+    const needsNotice = !this.framed.some(node => this.stays(node, marks))
+    const already = this.carrier && this.stays(this.carrier, marks)
     return marks.map((mark, i) => {
       const full = i === 0 && needsNotice
       const notesBlock = i === 0 && !already ? this.notesBlock : undefined
       if (mark.full === full && mark.notesBlock === notesBlock) return mark
-      const priced = { ...mark, full, notesBlock: undefined }
-      const measure = () => this.snapshot.estimate({ role: 'user', content: this.contentOf(priced, this.archiveSample ?? undefined) })
-      priced.replacementTokens = measure()
-      if (priced.replacementTokens >= priced.limit) throw new Error(this.text.notSmaller(priced.replacementTokens, priced.limit))
-      if (priced.replacementTokens >= priced.limit - priced.returningTokens) throw new Error(this.text.returns(priced.returningTokens))
-      const gain = mark.rangeTokens - priced.replacementTokens
-      priced.warning = mark.singleSummary && gain < Math.max(500, this.totalBefore * 0.005)
-        ? this.snapshot.lang === 'en' ? `Only about ${fmtTokens(gain)} saved. The earlier summary will lose details; use keep to undo if not worthwhile.` : `只省约 ${fmtTokens(gain)}，旧概括里的细节会变少；不值得就用 keep 撤销。` : ''
-      if (notesBlock) {
-        priced.notesBlock = notesBlock
-        priced.replacementTokens = measure()
-      }
+      const priced = { ...mark, full, notesBlock }
+      const measure = parts => this.snapshot.estimate({ role: 'user', content: this.contentOf({ ...mark, ...parts }, this.archiveSample ?? undefined) })
+      // What the mark itself comes to. The notice and the notes stand in front of the first one, whichever that is.
+      priced.ownTokens = measure({ full: false, notesBlock: undefined })
+      if (priced.ownTokens >= priced.limit) throw Object.assign(new Error(this.text.notSmaller(fmtCompact(priced.ownTokens), fmtCompact(priced.limit))), { mark })
+      if (priced.ownTokens >= priced.limit - priced.returningTokens) throw new Error(this.text.returns(fmtCompact(priced.returningTokens)))
+      const gain = mark.ownRange - priced.ownTokens
+      priced.warning = mark.singleSummary && gain >= 0 && gain < Math.max(500, this.totalBefore * 0.005)
+        ? this.text.small(fmtCompact(gain)) : ''
+      priced.replacementTokens = full || notesBlock ? measure({ full, notesBlock }) : priced.ownTokens
       return priced
     })
   }
@@ -236,9 +185,15 @@ export class CurationPlan {
     return this.snapshot.totalTokens + (this.policy.incomingTokens ?? 0)
   }
 
+  /** @returns {number} the part of it that no mark can change: the tools, the system prompt and the incoming messages. */
+  get fixedTokens() {
+    const { nodes, firstIdx } = this.snapshot
+    return this.totalBefore - nodes.slice(firstIdx).reduce((sum, node) => sum + node.tokens, 0)
+  }
+
   /** @returns {number} its size after every mark. */
   projectedTotal() {
-    let total = this.totalBefore + (this.notesUpdate()?.delta ?? 0)
+    let total = this.notesUpdates().reduce((sum, { delta }) => sum + delta, this.totalBefore)
     for (const mark of this.marks) total += mark.replacementTokens + mark.returningTokens - mark.rangeTokens
     return total
   }
@@ -292,18 +247,20 @@ export class CurationPlan {
   /**
    * Apply mark actions in order; each succeeds or fails on its own.
    * @param {any[]} actions - the model's actions.
+   * @param {(position: number) => void} [failed] - told which of them failed.
+   * @param {string} [prefix] - in front of their numbers: the number of the command they belong to.
    * @returns {string} a per-action report plus the new projected total.
    */
-  mark(actions, failed) {
+  mark(actions, failed, prefix = '') {
     const t = this.text
     if (!Array.isArray(actions) || actions.length === 0) throw new Error(t.needActions)
     const lines = []
     for (const [position, action] of actions.entries()) {
       try {
-        lines.push(`${position + 1}. ${this.applyAction(action)}`)
+        lines.push(`${prefix}${position + 1} ${this.applyAction(action)}`)
       } catch (error) {
         failed?.(position + 1)
-        lines.push(`${position + 1}. ${t.failed(error instanceof Error ? error.message : String(error))}`)
+        lines.push(`${prefix}${position + 1} ${ROOM[this.snapshot.lang].failed(error instanceof Error ? error.message : String(error))}`)
       }
     }
     lines.push(this.statusLine())
@@ -331,26 +288,35 @@ export class CurationPlan {
     if (kind === 'keep') {
       if (overlapping.length > 0) this.revision += 1
       this.marks = this.price(this.marks.filter(mark => !overlapping.includes(mark)))
-      return t.undone(overlapping.length, span.low, span.high)
+      return overlapping.length ? t.undone(overlapping.map(mark => seqRange(mark.spanLow, mark.spanHigh))) : t.unmarked(span.low, span.high)
     }
 
     this.validateRange(startIdx, endIdx)
     const members = nodes.slice(startIdx, endIdx + 1)
-    const { text, facts, originalTokens, expanded, warnings, time } = compose(this.session, snapshot, members, action, this.priorNotes?.entry)
-    if ((kind === 'summarize' || kind === 'add') && !action.quotes?.length && !(typeof action.text === 'string' && action.text.trim())) throw new Error(t.needText)
+    const { text, facts, quotes, originalTokens, rewritten, warnings, time } = compose(this.session, snapshot, members, action)
+    // Notes in the range are neither summarized nor gone: they are placed again.
+    const notesTokens = members.filter(({ seq }) => this.carried.has(seq)).reduce((sum, node) => sum - this.withNotes(node, this.carried.get(node.seq)).delta, 0)
+    if ((kind === 'summarize' || kind === 'add') && !action.quotes?.length && !(typeof action.text === 'string' && action.text.trim())) throw new Error(t.needText(kind))
     const rangeTokens = this.rangeTokens(startIdx, endIdx)
+    const ownRange = rangeTokens - notesTokens
     const returningTokens = nodes.slice(startIdx, endIdx + 1).reduce((total, node) => total + (node.returns ? node.tokens : 0), 0)
-    const draft = { startIdx, endIdx, startSeq, endSeq, spanLow: span.low, spanHigh: span.high, action: kind, text, facts, originalTokens, time, limit: expanded ? originalTokens : rangeTokens, rangeTokens, returningTokens, replacementTokens: 0 }
-    draft.singleSummary = !expanded && kind === 'summarize' && members.length === 1 && members[0].kind === 'checkpoint'
+    const draft = { startIdx, endIdx, startSeq, endSeq, spanLow: span.low, spanHigh: span.high, action: kind, text, written: action.text?.trim() ?? '', facts, quotes, originalTokens, time, limit: rewritten ? Math.max(originalTokens, ownRange) : ownRange, rangeTokens, ownRange, returningTokens, replacementTokens: 0 }
+    draft.singleSummary = kind === 'summarize' && !quotes.length && members.length === 1 && rewritten
     const same = overlapping.length === 1 && overlapping[0].startIdx === startIdx && overlapping[0].endIdx === endIdx
       && overlapping[0].action === kind && overlapping[0].text === text
     const remaining = this.marks.filter(mark => !overlapping.includes(mark))
     if (remaining.length >= MAX_MARKS) throw new Error(t.tooMany(MAX_MARKS))
-    this.marks = this.price([...remaining, draft].sort((a, b) => a.startIdx - b.startIdx))
-    const { replacementTokens, warning } = this.marks.find(m => m.startIdx === startIdx)
+    try {
+      this.marks = this.price([...remaining, draft].sort((a, b) => a.startIdx - b.startIdx))
+    } catch (error) {
+      // It would save nothing, so the range stays as it is. That is no reason for done to wait.
+      if (error.mark === draft) return t.unchanged(span.low, span.high, error.message)
+      throw error
+    }
+    const { ownTokens, warning } = this.marks.find(m => m.startIdx === startIdx)
     if (warning) warnings.push(warning)
     if (!same) this.revision += 1
-    return t.marked(t.verb[kind], span.low, span.high, rangeTokens, replacementTokens, overlapping.length) + (warnings.length ? `\n${t.large}${warnings.join(', ')}` : '')
+    return t.marked(t.verbs[kind], span.low, span.high, fmtCompact(ownRange), fmtCompact(ownTokens), quotes.reduce((n, quote) => n + quote.lines, 0), overlapping.length) + (warnings.length ? `\n${t.attention}${warnings.join(' ')}` : '')
   }
 
   /** A smaller context is always acceptable, even if DSH will still compact it. */
@@ -359,15 +325,21 @@ export class CurationPlan {
     if (projected <= before) return
     const limit = this.policy.next?.window ?? this.policy.window
     const blocked = projected >= (this.policy.compactsAt ?? Infinity) || projected >= (limit ?? Infinity)
-    const change = `${fmtTokens(before)} → ${fmtTokens(projected)}`
-    const warning = this.snapshot.lang === 'en' ? `Curation will make the context larger (${change}).` : `整理后会比现在还大（${change}）。`
+    const change = `${fmtCompact(before)} → ${fmtCompact(projected)}`
+    const warning = this.text.larger(change)
     return { warning, blocked }
   }
+
+  /** Whether the notes have a place in the context: a message that carries them, or a mark that can. */
+  get notesPlaced() { return !!this.notes && (this.marks.length > 0 || !!this.carrier) }
+
+  get notesTokens() { return this.notesPlaced ? this.snapshot.estimate({ role: 'user', content: [{ type: 'text', text: this.notesBlock }] }) : 0 }
 
   /** @returns {string} projected total versus the original. */
   statusLine() {
     const projected = this.projectedTotal()
-    return [this.text.status(projected, this.totalBefore), this.growth(projected)?.warning].filter(Boolean).join('\n')
+    const notes = this.notesTokens
+    return [this.text.size(fmtCompact(projected), fmtCompact(this.totalBefore), notes && fmtCompact(notes)), this.growth(projected)?.warning].filter(Boolean).join('\n')
   }
 
   /**
@@ -378,10 +350,10 @@ export class CurationPlan {
     const t = this.text
     const { snapshot } = this
     const { nodes, segments, firstIdx, protectedFromIdx } = snapshot
-    const quote = text => (snapshot.lang === 'en' ? `"${text}"` : `「${text}」`)
-    const lines = [t.preview(this.statusLine())]
-    if (this.notes && (this.marks.length || this.carrier)) lines.push(`${snapshot.lang === 'en' ? 'Curation notes' : '整理要点'}：${oneLine(this.notes, 160)}`)
-    if (firstIdx > 0) lines.push(t.head(snapshot.headTokens))
+    const { quote, colon } = INDEX[snapshot.lang]
+    const lines = [this.statusLine(), checkNotes(this), t.preview].filter(Boolean)
+    if (this.notesPlaced) lines.push(`[${t.notes}] ${fmtCompact(this.notesTokens)}${colon}${quote(oneLine(this.notes, 160))}`)
+    if (firstIdx > 0) lines.push(`[${t.systemPrompt}] ${t.kept} ${fmtCompact(snapshot.headTokens)}`)
     const segmentOf = new Map()
     for (const segment of segments) {
       for (let index = segment.startIdx; index <= segment.endIdx; index += 1) segmentOf.set(index, segment.id)
@@ -391,26 +363,28 @@ export class CurationPlan {
     while (index < protectedFromIdx) {
       const mark = markAt.get(index)
       if (mark !== undefined) {
-        const verb = t.verb[mark.action]
-        lines.push(`[${verb}] seq ${mark.spanLow}–${mark.spanHigh} ${fmtTokens(mark.rangeTokens)} → ${fmtTokens(mark.replacementTokens)}：${quote(oneLine(mark.text, 160))}`)
+        const verb = t.verbs[mark.action]
+        lines.push(`[${verb}] seq ${seqRange(mark.spanLow, mark.spanHigh)} ${fmtCompact(mark.ownRange)} → ${fmtCompact(mark.ownTokens)}${colon}${quote(oneLine(mark.written || mark.text, 160))}`)
+        for (const { label: from, text } of mark.quotes) lines.push(`  ${from} ${oneLine(text, 400)}`)
         if (mark.warning) lines.push(mark.warning)
         index = mark.endIdx + 1
         continue
       }
-      const segmentId = segmentOf.get(index)
+      // What stays is one line up to the next mark or protected message.
+      const { locked } = nodes[index]
       let end = index
-      while (end + 1 < protectedFromIdx && !markAt.has(end + 1) && segmentOf.get(end + 1) === segmentId) end += 1
-      const segment = snapshot.segmentById.get(segmentId)
-      const whole = segment !== undefined && segment.startIdx === index && segment.endIdx === end
-      const label = segment === undefined ? '' : whole ? ` ${segment.id} ${segment.label}` : ` ${t.part(segment.id)}`
-      lines.push(`[${nodes[index].locked ? t.tail : t.kept}] seq ${nodes[index].seq}–${nodes[end].seq} ${fmtTokens(this.rangeTokens(index, end))}${label}`)
+      while (end + 1 < protectedFromIdx && !markAt.has(end + 1) && nodes[end + 1].locked === locked) end += 1
+      const [first, last] = [index, end].map(at => snapshot.segmentById.get(segmentOf.get(at)))
+      const name = (segment, whole) => segment && (whole ? segment.id : t.part(segment.id))
+      const label = first === last
+        ? name(first, first?.startIdx === index && first?.endIdx === end)
+        : [name(first, first?.startIdx === index), name(last, last?.endIdx === end)].filter(Boolean).join('–')
+      lines.push([`[${locked ? t.locked : t.kept}] seq ${seqRange(nodes[index].seq, nodes[end].seq)} ${fmtCompact(this.rangeTokens(index, end))}`, label].filter(Boolean).join(' '))
       index = end + 1
     }
     if (protectedFromIdx < nodes.length) {
-      lines.push(`[${t.tail}] seq ${nodes[protectedFromIdx].seq}–${nodes[nodes.length - 1].seq} ${fmtTokens(snapshot.tailTokens)}`)
+      lines.push(`[${t.locked}] seq ${seqRange(nodes[protectedFromIdx].seq, nodes.at(-1).seq)} ${fmtCompact(snapshot.tailTokens)}`)
     }
-    const check = checkNotes(this)
-    if (check) lines.splice(1, 0, check)
     return lines.join('\n')
   }
 
@@ -422,16 +396,16 @@ export class CurationPlan {
     const projected = this.projectedTotal()
     const growth = this.growth(projected)
     if (growth) {
-      const en = this.snapshot.lang === 'en'
-      if (growth.blocked) return growth.warning + (en ? ' It would immediately be compacted again or exceed the context window. Reduce it before finishing.' : '会马上又被压一次，或放不下窗口。请先减掉一些，再发 done。')
+      const space = this.snapshot.lang === 'en' ? ' ' : ''
+      if (growth.blocked) return growth.warning + space + this.text.blocked
       if (this.growthAsked?.projected !== projected || this.growthAsked.reply === reply) {
         this.growthAsked = { projected, reply }
-        return growth.warning + (en ? ' Send done again to confirm, or reduce it first.' : '确定要这样整理，再发一次 done；也可以先减掉一些。')
+        return growth.warning + space + this.text.confirm
       }
     }
     this.committed = true
     const summarized = this.marks.filter(mark => mark.action !== 'drop').length
-    return this.text.done(summarized, this.marks.length - summarized, this.totalBefore, projected)
+    return this.text.done(summarized, this.marks.length - summarized, fmtCompact(this.totalBefore), fmtCompact(projected))
   }
 }
 
@@ -444,10 +418,14 @@ export class CurationPlan {
  * @property {number} spanLow - first original log seq the range stands for.
  * @property {number} spanHigh - last original log seq the range stands for.
  * @property {'summarize'|'add'|'dialogue'|'drop'} action - what replaces the range.
- * @property {string} text - the model's summary or note.
+ * @property {string} text - what replaces the range: the model's text with its quotes.
+ * @property {string} written - the model's text alone.
+ * @property {{ label: string, lines: number, text: string }[]} quotes - the originals it quotes.
  * @property {number} rangeTokens - original price.
+ * @property {number} ownRange - the same without notes in the range.
  * @property {number} returningTokens - the part of it that DSH puts back by itself.
- * @property {number} replacementTokens - estimated framed replacement price.
+ * @property {number} replacementTokens - estimated framed replacement price, with the notes if it carries them.
+ * @property {number} ownTokens - the same without the notes and the notice.
  * @property {number} originalTokens - original price before any previous curation.
  * @property {number} limit - what this replacement must be shorter than.
  * @property {string} facts - changes and the latest unambiguous check.

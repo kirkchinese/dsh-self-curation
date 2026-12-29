@@ -24,10 +24,37 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { CurationPlan } from './plan.js'
 import { NOTES_LIMIT } from './model-request.js'
-import { MESSAGES, buildInstruction, extractCommands, resumeNote, statusLine } from './protocol.js'
+import { bareNotes, isRemark } from './notes.js'
+import { extractCommands } from './protocol.js'
+import { INDEX, INSTRUCTION, PLAN, REPLY, ROOM, curationLine, instruction } from './prompts.js'
 import { nodeBySeq, nodeText, rangeBySeq, renderIndex, renderNodes } from './snapshot.js'
-import { activity, page, recall } from './history.js'
-import { blocksText, fmtTokens, textTokens, toolCallsOf } from './text.js'
+import { PAGE_BYTES, activity, page, recall } from './history.js'
+import { blocksText, firstChars, fmtCompact, oneLine, seqRange, textTokens, toolCallsOf } from './text.js'
+
+/** The beginning and the end of a long message, without cut table rows: what is asked for stands in one of them. */
+function excerpt(text, lang) {
+  if (text.length <= 2000) return text
+  const head = text.slice(0, 700).replace(/\n[^\n]{0,200}$/, '')
+  const tail = text.slice(-300).replace(/^[^\n]{0,200}\n/, '')
+  return [head, INSTRUCTION[lang].cut(text.length - head.length - tail.length), tail].join('\n')
+}
+
+/** Collect the snapshot data without changing the cached conversation prefix. */
+function buildInstruction({ plan, view, round, continuation, manual, note, ahead, returnOnFull, archived, useTool, status }) {
+  const { snapshot, policy, newNotes, notesKept, notesTime, carrier, fixedNotes, checkpoints } = plan
+  const { lang, segments, boundary } = snapshot
+  const t = INDEX[lang]
+  const points = checkpoints.filter(p => p.notes || p.title).map(p => `#${p.number} ${p.title}\n${p.notes || ''}`).join('\n')
+  return instruction({
+    lang, status, total: plan.totalBefore, constant: plan.fixedTokens, window: policy.window, incoming: policy.incomingTokens > 0, ahead: excerpt(ahead, lang),
+    auto: policy.threshold, dsh: policy.compactsAt ?? null, next: policy.next, manual, wish: note || undefined,
+    notes: newNotes, earlier: notesKept ? { time: notesTime, seq: carrier.seq } : undefined, fixed: !!fixedNotes, points: points.slice(-16000) || undefined,
+    again: continuation ? { ...continuation, round } : null, removed: boundary >= 0,
+    originals: plan.canRecall ? 'recall' : archived ? 'archive' : 'log', useTool, returnOnFull,
+    segments: segments.length, index: renderIndex(snapshot, view.folded),
+    folded: view.foldedInfo.map(info => t.foldItem(info.seq, fmtCompact(info.tokens))).join(t.separator) || undefined,
+  })
+}
 
 /** Smallest output allowance a room call is made with. */
 export const MIN_OUTPUT_TOKENS = 8192
@@ -37,7 +64,7 @@ export const SAFETY_TOKENS = 4096
 const WARN_FRACTION = 0.25
 /** Tool results are never clipped below this many characters. */
 const MIN_RESULT_CHARS = 1500
-/** Most characters of a message that one `read` shows. */
+/** What one `read` shows of a message, in characters. */
 const READ_CHARS = 12_000
 /** Steps in a row that change no mark and show nothing new before the round ends. */
 export const MAX_IDLE_STEPS = 3
@@ -106,11 +133,14 @@ function clipResult(text, max, note) {
  * @returns {string} the result text.
  * @throws {Error} with a message for the model when the command cannot run.
  */
-function execute(plan, view, command, max, learn, failed, step) {
+function execute(plan, view, command, max, learn, failed, step, number) {
   const { snapshot } = plan
-  const m = MESSAGES[snapshot.lang]
+  const m = ROOM[snapshot.lang]
+  // Three times as much while there is plenty of space: another step costs a pass over the whole context.
+  const size = usual => Math.floor(Math.min(usual * 3, Math.max(usual, max / 4), max - 300))
   const lookup = args => {
-    const result = recall(plan.session, args, snapshot.lang, true, failed)
+    const visible = new Set(snapshot.nodes.filter(node => !view.folded.has(node.index)).map(node => node.seq))
+    const result = recall(plan.session, args, snapshot.lang, visible, failed, size(PAGE_BYTES))
     learn(`recall ${result.slice(0, 200)} ${result.length} ${args.lines ?? ''}`)
     return result
   }
@@ -119,10 +149,15 @@ function execute(plan, view, command, max, learn, failed, step) {
     case 'find': return lookup({ ...command, find: command.find ?? command.query ?? command.text ?? '' })
     case 'recall': return lookup(command)
     case 'notes': {
-      if (typeof command.text !== 'string' || !command.text.trim()) throw new Error('notes: text')
-      if (!plan.notes) learn('notes')
-      plan.writeNotes(Array.from(command.text.slice(0, NOTES_LIMIT * 2)).slice(0, NOTES_LIMIT).join(''))
-      return m.noted
+      const given = typeof command.text === 'string' ? bareNotes(command.text) : ''
+      if (!given.trim()) throw new Error(m.badNotes)
+      const text = firstChars(given, NOTES_LIMIT)
+      const before = plan.ownNotes.length
+      if (isRemark(text, plan.ownNotes) && command.replace !== true) return m.shorter(before, text.length)
+      if (!plan.newNotes) learn('notes')
+      plan.writeNotes(text)
+      const rest = given.slice(text.length)
+      return [before && plan.ownNotes.length !== before ? m.renoted(before, plan.ownNotes.length) : m.noted, rest.trim() && REPLY[snapshot.lang].cut(NOTES_LIMIT, oneLine(rest, 60))].filter(Boolean).join(' ')
     }
     case 'view': {
       const show = (startIdx, endIdx) => {
@@ -132,30 +167,31 @@ function execute(plan, view, command, max, learn, failed, step) {
       const parts = (Array.isArray(command.segments) ? command.segments : []).map((id) => {
         const segment = snapshot.segmentById.get(String(id).trim().toUpperCase())
         if (segment === undefined) failed()
-        return segment === undefined ? m.noSegment(id) : `${segment.id}（seq ${segment.span.low}–${segment.span.high}）：\n${show(segment.startIdx, segment.endIdx)}`
+        return segment === undefined ? PLAN[snapshot.lang].noSegment(id) : `${segment.id} (seq ${seqRange(segment.span.low, segment.span.high)})${INDEX[snapshot.lang].colon}\n${show(segment.startIdx, segment.endIdx)}`
       })
       if (Number.isInteger(command.from_seq)) {
         const toSeq = Number.isInteger(command.to_seq) ? command.to_seq : command.from_seq
         const range = rangeBySeq(snapshot, command.from_seq, toSeq)
         if (!range) failed()
-        parts.push(range === null ? m.readMissing(`${command.from_seq}–${toSeq}`) : show(range.startIdx, range.endIdx))
+        parts.push(range === null ? m.notInContext(seqRange(command.from_seq, toSeq)) : show(range.startIdx, range.endIdx))
       }
-      if (parts.length === 0) throw new Error(m.view)
-      return page('', parts.join('\n\n').split('\n'), command.lines, snapshot.lang, false, max - 50, failed).replace(/^\n/, '')
+      if (parts.length === 0) throw new Error(m.viewRange)
+      return page('', parts.join('\n\n').split('\n'), command.lines, snapshot.lang, false, Math.min(PAGE_BYTES, max - 50), failed).replace(/^\n/, '')
     }
     case 'read': {
-      if (!Number.isInteger(command.seq)) throw new Error(m.readNeedSeq)
+      if (!Number.isInteger(command.seq)) throw new Error(m.readSeq)
       const node = nodeBySeq(snapshot, command.seq)
       if (command.lines != null || node?.seq !== command.seq || node.kind === 'checkpoint' || activity(plan.session).pruned.has(node.seq)) return lookup(command)
       const text = nodeText(node)
       const from = Number.isInteger(command.from) && command.from > 0 ? command.from : 0
       if (from > 0 && from >= text.length) throw new Error(m.readEnd(command.seq, text.length))
-      const to = Math.min(text.length, from + Math.min(READ_CHARS, max - 300))
+      const to = Math.min(text.length, from + size(READ_CHARS))
       learn(`read ${node.index} to ${to}`)
-      return [m.readPart(command.seq, from, to, text.length), text.slice(from, to), ...(to < text.length ? [m.readOn(command.seq, to)] : [])].join('\n')
+      const head = from === 0 && to === text.length ? m.readAll(command.seq) : m.readPart(command.seq, from, to, text.length)
+      return [head, text.slice(from, to), ...(to < text.length ? [m.readOn(command.seq, to)] : [])].join('\n')
     }
     case 'mark':
-      return plan.mark(command.actions, failed)
+      return `\n${plan.mark(command.actions, failed, `${number}.`)}`
     case 'preview':
       return plan.preview()
     case 'done':
@@ -187,13 +223,14 @@ function execute(plan, view, command, max, learn, failed, step) {
  * @param {import('./history.js').Checkpoint[]} [input.checkpoints] - checkpoints since the last curation.
  * @param {(notes: string) => void} [input.onNotes] - retain new notes even if this call is interrupted.
  * @param {string} [input.note] - what the person asked for, in their words.
+ * @param {string} [input.ahead] - the message that the conversation goes on with.
  * @param {string | null} [input.archiveSample] - a path as long as this session's archive paths, for pricing; null when nothing is archived.
  * @param {(progress: object) => void} [input.onProgress] - live progress callback.
  * @returns {Promise<RoundResult>} the outcome; the plan holds every mark made, committed or not.
  */
-export async function runRound({ ctx, session, header, snapshot, view, policy, config, route, self = true, signal, stop, round, continuation, manual, notes, fixedNotes, priorNotes, note, checkpoints = [], onNotes, archiveSample, onProgress }) {
+export async function runRound({ ctx, session, header, snapshot, view, policy, config, route, self = true, signal, stop, round, continuation, manual, notes, fixedNotes, priorNotes, note, ahead = '', checkpoints = [], onNotes, archiveSample, onProgress }) {
   const lang = snapshot.lang
-  const m = MESSAGES[lang]
+  const m = ROOM[lang]
   const sameRoute = header.config.provider === route.provider && header.config.model === route.model
   const plan = new CurationPlan({ session, snapshot, policy, self, notes, fixedNotes, priorNotes, checkpoints, archiveSample })
   const returnOnFull = config.roomFull === 'return'
@@ -202,22 +239,21 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
   const useTool = tools?.some(tool => tool.name === 'curate_context')
   const minOutput = Math.min(MIN_OUTPUT_TOKENS, config.maxOutputTokens)
 
-  const makeInstruction = (room, used, step) => buildInstruction({
-    snapshot, view, policy, room, round, continuation, manual, note, returnOnFull, archived: archiveSample !== null,
-    useTool, checkpoints, notes: plan.notes,
-    status: statusLine({ lang, round, step, used, window: windowSize, projected: plan.projectedTotal(), before: plan.totalBefore }),
+  const makeInstruction = (left, step) => buildInstruction({
+    plan, view, round, continuation, manual, note, ahead, returnOnFull, archived: archiveSample !== null, useTool,
+    status: curationLine({ round, step, left, after: plan.projectedTotal(), before: plan.totalBefore }),
   })
   // Two passes: the instruction quotes the room, and the room depends on the instruction's size.
   let windowSize = policy.window
-  const draft = makeInstruction(policy.window - view.tokens, view.tokens, 1)
+  const draft = makeInstruction(policy.window - view.tokens - SAFETY_TOKENS, 1)
   let coreBase = view.tokens + textTokens(draft)
   if (config.testRoomTokens > 0) windowSize = Math.min(policy.window, coreBase + config.testRoomTokens)
   const initialRoom = windowSize - coreBase - SAFETY_TOKENS
-  const instruction = makeInstruction(initialRoom, coreBase, 1)
-  coreBase = view.tokens + textTokens(instruction)
+  const opening = makeInstruction(initialRoom, 1)
+  coreBase = view.tokens + textTokens(opening)
 
-  const conversation = [userInput(instruction)]
-  const transcript = [{ role: 'instruction', round, text: instruction, window: windowSize, initialRoom, folded: view.foldedInfo }]
+  const conversation = [userInput(opening)]
+  const transcript = [{ role: 'instruction', round, text: opening, window: windowSize, initialRoom, folded: view.foldedInfo }]
   const usage = {}
   let steps = 0
   let restarts = 0
@@ -226,23 +262,25 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
   let baseMeasured = false
   let warned = false
   let idleSteps = 0
+  /** The most this round needed beyond the conversation, by the usage the provider reported. */
+  let spaceUsed = 0
   let emptyAskedAt = continuation?.allowEmpty ? 0 : undefined
   /** What `view` and `read` have shown since the scratch was last cleared. */
   const seen = new Set()
   /** @type {number | undefined} */
   let forcedCap
 
-  const finish = (end, error) => ({ plan, notes: plan.notes, committed: plan.committed, end, steps, restarts, transcript, usage, window: windowSize, initialRoom, ...(error === undefined ? {} : { error }) })
+  const finish = (end, error) => ({ plan, notes: plan.newNotes, committed: plan.committed, end, steps, restarts, transcript, usage, window: windowSize, initialRoom, spaceUsed, ...(error === undefined ? {} : { error }) })
 
   /** Clear the scratch exchanges and resume from the base plus the current plan. */
   const restart = (reason) => {
     if (restarts >= config.maxRestarts) return false
     restarts += 1
-    const note = resumeNote(lang, plan.preview(), plan.marks.length, restarts)
-    const resumed = makeInstruction(initialRoom, coreBase, steps + 1)
+    const note = `${m.resumed(restarts, plan.marks.length)}\n${plan.preview()}`
+    const resumed = makeInstruction(initialRoom - textTokens(note) - 2, steps + 1)
     conversation.length = 0
     conversation.push(userInput(`${resumed}\n\n${note}`))
-    promptEstimate = coreBase + textTokens(resumed) - textTokens(instruction) + textTokens(note) + 2
+    promptEstimate = coreBase + textTokens(resumed) - textTokens(opening) + textTokens(note) + 2
     atBase = true
     warned = false
     seen.clear()
@@ -303,6 +341,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
       coreBase = actualPrompt
       baseMeasured = true
     }
+    if (baseMeasured && actualPrompt !== undefined) spaceUsed = Math.max(spaceUsed, actualPrompt + (assembler.usage.outputTokens ?? 0) - coreBase)
 
     const blocks = assembler.blocks()
     const text = blocksText(blocks)
@@ -332,6 +371,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
     // Results must leave the next call its minimum output allowance; estimates are in characters.
     let budget = windowSize - nextEstimate - SAFETY_TOKENS - minOutput - 16 * (commands.length + calls.length) - 512
     const lines = []
+    const notices = []
     const revision = plan.revision
     let learned = false
     const learn = (what) => {
@@ -353,27 +393,27 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
       const done = parsed.ok && ['done', 'commit'].includes(parsed.command.op)
       let result
       if (plan.committed) result = m.afterDone
-      else if (!parsed.ok) { failed(); result = m.badJson(parsed.error) }
-      else if (done && (failures.size || !plan.marks.length && (emptyAskedAt === undefined || emptyAskedAt === steps))) {
+      else if (!parsed.ok) {
+        failed()
+        result = parsed.reason === 'badCommand' ? m.badCommand : parsed.reason === 'missingClose' ? m.missingClose(parsed.tag) : m.badJson(parsed.error)
+      } else if (done && (failures.size || !plan.marks.length && (emptyAskedAt === undefined || emptyAskedAt === steps))) {
         // A second done must come in a later reply, after the model has seen the results.
-        const problems = [...failures].join(', ')
-        const total = fmtTokens(plan.totalBefore)
+        const problems = [...failures].join(INDEX[lang].separator)
+        const total = fmtCompact(plan.totalBefore)
         if (!plan.marks.length) { emptyAskedAt = steps; plan.confirmedEmpty = true }
-        result = problems ? (lang === 'en' ? `Commands ${problems} failed. Check the results and send done again.` : `指令 ${problems} 没有成功，暂不完成。请看过结果后再发 done。`)
-          : lang === 'en' ? `There are no marks. The context will not shrink (${total} → ${total}). Use mark to free space, or send done again to leave it unchanged.`
-            : `还没有任何标记，上下文不会变小（${total} → ${total}）。要腾空间就用 mark；确定不用整理，再发一次 done。`
+        result = problems ? m.doneFailed(problems) : m.doneEmpty(total, plan.notesUpdates().length > 0)
         learn(`confirm ${problems}`)
       } else {
         try {
-          result = execute(plan, view, parsed.command, max, learn, failed, steps)
+          result = execute(plan, view, parsed.command, max, learn, failed, steps, position + 1)
           if (done && !plan.committed) learn('confirm growth')
-          if (parsed.command.op === 'notes' && plan.notes) onNotes?.(plan.notes)
+          if (parsed.command.op === 'notes' && plan.newNotes) onNotes?.(plan.newNotes)
         } catch (error) {
           failed()
-          result = `${lang === 'en' ? 'failed' : '失败'}：${error instanceof Error ? error.message : String(error)}`
+          result = m.failed(error instanceof Error ? error.message : String(error))
         }
       }
-      result = clipResult(`${position + 1}. ${parsed.ok ? parsed.command.op : '?'} → ${result}`, max, m.clipped)
+      result = clipResult(`${position + 1}. ${parsed.ok ? parsed.command.op : '?'} →${result.startsWith('\n') ? '' : ' '}${result}`, max, m.clipped)
       budget -= textTokens(result) + 16
       results.set(parsed, result)
     }
@@ -382,7 +422,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
         lines.push(...batch.map(parsed => results.get(parsed)))
         continue
       }
-      const hint = useTool ? (lang === 'zh' ? '这个调用没有执行。整理时请用 curate_context 的 commands 下指令，或用 recall_context 查原文。' : 'This call did not run. Use curate_context with commands, or recall_context for originals.') : m.toolCall
+      const hint = useTool ? m.otherTool : m.anyTool
       const response = batch.length ? batch.map(parsed => results.get(parsed)).join('\n\n') : hint
       const isError = !batch.length || batch.every(parsed => !parsed.ok)
       conversation.push(createToolResultMessage({ callId: call.id, content: [{ type: 'text', text: response }], isError }))
@@ -394,27 +434,28 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
       break
     }
 
-    if (skipped > 0) lines.push(m.skipped(skipped))
-    if (round === 1 && steps === 1 && !plan.notes) lines.push(useTool ? (lang === 'zh' ? '还没写要点，记得写在 notes 里。' : 'No notes yet. Put them in notes.') : m.askNotes)
-    if (end.kind === 'max-tokens') lines.push(m.truncated)
-    else if (commands.length === 0) lines.push(useTool ? (lang === 'zh' ? '请用 curate_context 的 commands 给出指令。' : 'Send commands with curate_context.') : m.noCommand)
+    if (skipped > 0) notices.push(m.skipped(skipped))
+    if (round === 1 && steps === 1 && !plan.newNotes) notices.push(plan.notesKept ? m.oldNotes(plan.notesTime) : useTool ? m.noNotesTool : m.noNotesText)
+    if (end.kind === 'max-tokens') notices.push(m.truncated)
+    else if (commands.length === 0) notices.push(useTool ? m.noCommandTool : m.noCommandText)
     // A model that keeps answering without getting anywhere would otherwise
     // spend every step and round on a context this large.
     idleSteps = learned || plan.revision !== revision ? 0 : idleSteps + 1
     if (idleSteps >= MAX_IDLE_STEPS) {
-      transcript.push({ role: 'results', step: steps, text: lines.join('\n\n') })
+      transcript.push({ role: 'results', step: steps, text: [...lines, ...notices].join('\n\n') })
       return finish('stalled')
     }
-    if (idleSteps === MAX_IDLE_STEPS - 1) lines.push(m.idle)
-    let body = `${m.results}\n${lines.join('\n\n')}`
+    if (idleSteps === MAX_IDLE_STEPS - 1) notices.push(m.idle)
+    // The results of tool calls have been returned to the calls; only commands in the text are answered here.
+    let body = [...(lines.length ? [`${m.results}\n${lines.join('\n\n')}`] : []), ...notices].join('\n\n')
     nextEstimate += textTokens(body) + 16
     const remaining = windowSize - nextEstimate - SAFETY_TOKENS
     if (!warned && remaining < initialRoom * WARN_FRACTION) {
       warned = true
-      body += `\n\n${m.lowRoom(remaining, returnOnFull)}`
+      body += `${body && '\n\n'}${m.low(fmtCompact(Math.max(0, remaining)), returnOnFull)}`
     }
-    const status = statusLine({ lang, round, step: steps + 1, used: nextEstimate, window: windowSize, projected: plan.projectedTotal(), before: plan.totalBefore })
-    body += `\n\n${status}`
+    const status = curationLine({ round, step: steps + 1, left: remaining, after: plan.projectedTotal(), before: plan.totalBefore })
+    body += `${body && '\n\n'}${status}`
     nextEstimate += textTokens(status) + 2
     conversation.push(userInput(body))
     transcript.push({ role: 'results', step: steps, text: body })
@@ -446,4 +487,5 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
  * @property {Record<string, number>} usage - summed provider usage.
  * @property {number} window - the window the round worked in.
  * @property {number} initialRoom - room beyond the base at the start.
+ * @property {number} spaceUsed - the most of it that was in use.
  */

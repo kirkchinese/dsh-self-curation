@@ -1,5 +1,6 @@
 /** Shared, compact descriptions of the dialogue and tool runs. @module outline */
 import { blocksText, oneLine, toolCallsOf } from './text.js'
+import { FACTS, INDEX } from './prompts.js'
 
 const ENVIRONMENT = new Set(['runtime-meter', 'progress-updates-nudge', 'cc-prompt', 'repeat-tool-reminder', 'working-directory', 'model-selection', 'runtime-context', 'skill-catalog', 'agent-instructions', 'self-curation'])
 
@@ -11,12 +12,13 @@ export function environment(message) {
 }
 
 export function speaker(message, lang) {
-  if (message.role === 'assistant') return lang === 'en' ? 'assistant' : '助手'
-  if (message.role === 'tool') return lang === 'en' ? 'tool' : '工具'
+  const t = FACTS[lang]
+  if (message.role === 'assistant') return t.assistant
+  if (message.role === 'tool') return t.tool
   const { kind, form } = message.source ?? {}
-  if (kind === 'user') return lang === 'en' ? 'user' : '用户'
-  if (form === 'relay' || kind === 'subagent-settled') return lang === 'en' ? 'agent message' : '来信'
-  return kind ?? (lang === 'en' ? 'context' : '注入')
+  if (kind === 'user') return t.user
+  if (form === 'relay' || kind === 'subagent-settled') return t.agent
+  return kind ?? t.context
 }
 
 /** @typedef {{seq: number, end: number, role: string, counts?: Map<string, number>, descriptions?: string[]}} OutlineRow */
@@ -92,11 +94,9 @@ export function checkResult(command, result, seq) {
 }
 
 export function factLine({ files, fileCount, check }, lang) {
-  const en = lang === 'en'
-  const list = files.join(en ? ', ' : '、')
-  const more = fileCount > files.length ? (en ? ` (${fileCount} files)` : ` 等 ${fileCount} 个文件`) : ''
-  const report = check && (en ? `Last test: ${check.summary} (seq ${check.seq})` : `最后一次测试：${check.summary}（seq ${check.seq}）`)
-  return [list && `${en ? 'Changed ' : '改了 '}${list}${more}`, report].filter(Boolean).join(' · ')
+  const t = FACTS[lang]
+  const list = files.join(INDEX[lang].separator)
+  return [list && t.changed(list, fileCount > files.length ? fileCount : 0), check && t.test(check.summary, check.seq)].filter(Boolean).join(' · ')
 }
 
 /** @param {{counts: Map<string, number>, descriptions: string[]}} row - a run or a whole segment. */

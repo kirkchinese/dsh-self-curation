@@ -8,7 +8,8 @@
  * @module fold
  */
 
-import { fmtTokens } from './text.js'
+import { fmtCompact } from './text.js'
+import { FOLD } from './prompts.js'
 
 const HEAD_CHARS = 6000
 const TAIL_CHARS = 2000
@@ -25,9 +26,7 @@ const FOLDABLE = new Set(['user', 'context', 'checkpoint', 'assistant', 'tool'])
  * @returns {string} the marker line.
  */
 function marker(lang, seq, tokens, omitted) {
-  return lang === 'en'
-    ? `\n…[folded] seq ${seq}: about ${fmtTokens(tokens)} tokens; only the beginning and the end are shown, ${omitted} characters in between are omitted. Read the full text with {"op":"read","seq":${seq}}, part by part.…\n`
-    : `\n…【已折叠】seq ${seq} 原文约 ${fmtTokens(tokens)} tokens，这里只显示开头和结尾，中间省略约 ${omitted} 字。全文用 {"op":"read","seq":${seq}} 分段读取。…\n`
+  return FOLD[lang].marker(seq, fmtCompact(tokens), omitted)
 }
 
 /**

@@ -106,7 +106,7 @@ dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 <details>
 <summary><b>Claude、GPT 能用吗？</b></summary>
 
-能，默认就用对话自己的模型来整理。不过效果目前只在 DeepSeek 上测过，Claude 和 GPT 只用模拟服务走通了流程。用着好或不好，都欢迎[告诉我](https://github.com/kirkchinese/dsh-self-curation/issues)。
+能，默认就用对话自己的模型来整理。对照评测目前只做过 DeepSeek；Claude Opus 5.6 和 GPT-6.3 在作者自己的 4 个长对话里整理过 5 次，都一次完成，接着做原来的事。用着好或不好，都欢迎[告诉我](https://github.com/kirkchinese/dsh-self-curation/issues)。
 
 </details>
 

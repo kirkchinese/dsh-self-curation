@@ -10,14 +10,11 @@ import {
   isCompactCheckpointSource,
   toolPairingBalancedBefore,
 } from '@deepseek-ai/dsh-compaction'
-import { blocksText, checkpointBody, fmtTokens, oneLine, toolCallsOf } from './text.js'
+import { blocksText, checkpointBody, fmtCompact, oneLine, seqRange, toolCallsOf } from './text.js'
 import { activity, factsFor, originalRange, pointEntry, stamp } from './history.js'
 import { appendOutline, factLine, toolSummary } from './outline.js'
-
-const LABELS = {
-  zh: { user: '用户', summary: '既有摘要', assistant: '助手', tools: '工具', injected: '系统注入', nodes: '个节点', protected: '受保护', returns: tokens => `（其中 ${tokens} 清掉后会自动补回，不省空间）`, back: '会自动补回' },
-  en: { user: 'user', summary: 'summary', assistant: 'assistant', tools: 'tools', injected: 'injected', nodes: 'nodes', protected: 'protected', returns: tokens => ` (${tokens} of it comes back by itself when cut, which saves nothing)`, back: 'comes back by itself' },
-}
+import { withoutNotes } from './notes.js'
+import { INDEX, LABELS, PLAN } from './prompts.js'
 
 /**
  * Classify one surface node for the index.
@@ -118,25 +115,44 @@ export function buildSnapshot(session, size, config, options) {
   // before a real user message or an earlier checkpoint, or once the running
   // segment has grown past segmentTokens.
   const segments = []
+  // Runs of protected messages are listed between the segments, so that the index has no gaps.
+  const locked = []
   let current = null
-  for (let index = firstIdx; index < protectedFromIdx; index += 1) {
+  const close = () => {
+    if (!current) return
+    const last = segments.at(-1)
+    const { kind } = nodes[current.startIdx]
+    // The short rest of an exchange, such as the answer to a long message, belongs to what it follows.
+    if (last?.endIdx === current.startIdx - 1 && last.earlier === current.earlier && kind !== 'user' && kind !== 'checkpoint' &&
+      nodes[last.endIdx].kind !== 'checkpoint' && current.tokens < config.segmentTokens / 8) {
+      last.endIdx = current.endIdx
+      last.tokens += current.tokens
+    } else segments.push(current)
+    current = null
+  }
+  for (let index = firstIdx; index < nodes.length; index += 1) {
     const node = nodes[index]
     if (node.locked) {
-      if (current) segments.push(current)
-      current = null
+      close()
+      const run = locked.at(-1)
+      if (run?.endIdx === index - 1 && run.earlier === node.earlier) {
+        run.endIdx = index
+        run.tokens += node.tokens
+      } else locked.push({ startIdx: index, endIdx: index, tokens: node.tokens, earlier: node.earlier })
       continue
     }
     const balanced = current === null || toolPairingBalancedBefore(session, node.seq)
     const opensTurn = node.kind === 'user' || node.kind === 'checkpoint'
     if (current === null || (balanced && (opensTurn || current.tokens >= config.segmentTokens || nodes[index - 1].kind === 'checkpoint' || node.earlier !== current.earlier))) {
-      if (current !== null) segments.push(current)
-      current = { id: `S${segments.length + 1}`, startIdx: index, endIdx: index, tokens: 0, earlier: node.earlier }
+      close()
+      current = { startIdx: index, endIdx: index, tokens: 0, earlier: node.earlier }
     }
     current.endIdx = index
     current.tokens += node.tokens
   }
-  if (current !== null) segments.push(current)
-  for (const segment of segments) {
+  close()
+  segments.forEach((segment, index) => { segment.id = `S${index + 1}` })
+  for (const segment of [...segments, ...locked]) {
     const members = nodes.slice(segment.startIdx, segment.endIdx + 1)
     segment.startSeq = nodes[segment.startIdx].seq
     segment.endSeq = nodes[segment.endIdx].seq
@@ -154,6 +170,7 @@ export function buildSnapshot(session, size, config, options) {
     boundary,
     nodes,
     segments,
+    locked,
     segmentById,
     firstIdx,
     protectedFromIdx,
@@ -208,27 +225,28 @@ function protectedTailStart(session, nodes, firstIdx, protectTokens, bigNodeToke
  * @returns {string} the description.
  */
 function describeNodes(session, nodes, lang) {
-  const label = LABELS[lang]
-  const quote = (text) => (lang === 'zh' ? `「${text}」` : `"${text}"`)
+  const label = INDEX[lang]
+  const { quote, colon } = label
   const original = originalRange(session, nodes)
   const from = stamp(session.eventAt(original[0]?.seq ?? nodes[0].seq)?.time)
   const to = stamp(session.eventAt(original.at(-1)?.seq ?? nodes.at(-1).seq)?.time)
   const time = from === to ? from : `${from}–${from.slice(0, 5) === to.slice(0, 5) ? to.slice(6) : to}`
   const parts = [time, factLine(factsFor(session, original), lang)].filter(Boolean)
+  if (nodes.some(node => node.kind === 'system')) parts.push(PLAN[lang].systemPrompt)
   const user = nodes.find(node => node.kind === 'user')
-  if (user !== undefined) parts.push(`${label.user}：${quote(oneLine(blocksText(user.message.content), 90))}`)
+  if (user !== undefined) parts.push(`${label.user}${colon}${quote(oneLine(blocksText(user.message.content), 90))}`)
   const checkpoint = nodes.find(node => node.kind === 'checkpoint')
   if (checkpoint !== undefined) {
-    const cost = fmtTokens(checkpoint.originalTokens)
-    const body = checkpointBody(blocksText(checkpoint.message.content))
-    const notes = /^(?:【整理要点 · |\[Curation notes · )/.test(body) ? (lang === 'en' ? ' · Previous curation notes' : ' · 上次的整理要点') : ''
-    parts.push(`${label.summary} seq ${checkpoint.seq}${notes} (${lang === 'en' ? `original ${cost}, view to expand` : `原文 ${cost}，可展开`})：${quote(oneLine(body, 70))}`)
+    const cost = fmtCompact(checkpoint.originalTokens)
+    const text = blocksText(checkpoint.message.content)
+    const own = withoutNotes(text)
+    parts.push(`${label.summary(checkpoint.seq, cost, own !== text)}${colon}${quote(oneLine(checkpointBody(own).replace(LABELS.heading, ''), 70))}`)
   }
   const assistantText = nodes
     .filter(node => node.kind === 'assistant')
     .map(node => blocksText(node.message.content))
     .find(text => text.trim().length > 0)
-  if (assistantText !== undefined) parts.push(`${label.assistant}：${quote(oneLine(assistantText, 60))}`)
+  if (assistantText !== undefined) parts.push(`${label.assistant}${colon}${quote(oneLine(assistantText, 60))}`)
   const row = { counts: new Map(), descriptions: [] }
   const outline = []
   for (const { seq, message } of original) appendOutline(outline, seq, message)
@@ -239,17 +257,17 @@ function describeNodes(session, nodes, lang) {
   }
   for (const entry of outline.filter(item => item.role === 'context').slice(0, 2)) {
     const item = pointEntry(session, entry, lang)
-    parts.push(`${item.label}：${quote(item.preview)}`)
+    parts.push(`${item.label}${colon}${quote(item.preview)}`)
   }
   if (row.counts.size > 0) parts.push(`${label.tools} ${toolSummary(row)}`)
   const injected = nodes.filter(node => node.kind === 'context').length
   const returning = nodes.reduce((total, node) => total + (node.returns ? node.tokens : 0), 0)
-  if (injected > 0) parts.push(`${label.injected}×${injected}${returning > 0 ? label.returns(fmtTokens(returning)) : ''}`)
+  if (injected > 0) parts.push(`${label.injected}×${injected}${returning > 0 ? label.returns(fmtCompact(returning)) : ''}`)
   return parts.length > 0 ? parts.join(' · ') : `${nodes.length} ${label.nodes}`
 }
 
-/** A "seq a–b" citation inside an earlier replacement. */
-const SEQ_SPAN = /seq (\d+)[–-](\d+)/g
+/** A "seq a–b" citation inside an earlier replacement, or the heading of one that replaced a single message. */
+const SEQ_SPAN = /seq (\d+)[–-](\d+)|^\[[^|\]\n]+ \| seq (\d+) \|/gm
 
 /** Event types whose payload is a model message. */
 const MESSAGE_EVENTS = new Set(['user/message', 'assistant/message', 'tool/result', 'system/message', 'developer/message'])
@@ -264,7 +282,7 @@ const MESSAGE_EVENTS = new Set(['user/message', 'assistant/message', 'tool/resul
 function originalSpan(session, node) {
   const seqs = node.kind === 'checkpoint' ? shadowedMessageSeqs(session, node.event) : []
   if (node.kind === 'checkpoint' && seqs.length === 0) {
-    for (const [, low, high] of blocksText(node.message.content).matchAll(SEQ_SPAN)) seqs.push(Number(low), Number(high))
+    for (const [, low, high, only] of blocksText(node.message.content).matchAll(SEQ_SPAN)) seqs.push(Number(low ?? only), Number(high ?? only))
   }
   return seqs.length === 0 ? { low: node.seq, high: node.seq } : { low: Math.min(...seqs), high: Math.max(...seqs) }
 }
@@ -378,19 +396,20 @@ export function rangeBySeq({ nodes }, fromSeq, toSeq) {
  * @returns {string} one line per segment.
  */
 export function renderIndex(snapshot, folded = new Set()) {
-  const mark = snapshot.lang === 'en' ? ' [folded]' : ' [已折叠]'
+  const label = INDEX[snapshot.lang]
   const lines = []
   for (const earlier of snapshot.boundary >= 0 ? [true, false] : [false]) {
     if (snapshot.boundary >= 0) {
       const total = snapshot.nodes.filter(n => n.earlier === earlier && n.kind !== 'system').reduce((n, item) => n + item.tokens, 0)
-      const names = snapshot.lang === 'en' ? ['New since then', 'Left by the last curation'] : ['这一轮新增的', '上次整理留下的']
+      const name = earlier ? label.previous : label.added
       const percent = Math.round(total / Math.max(snapshot.totalTokens, 1) * 100)
-      lines.push(`${names[Number(earlier)]} · ${fmtTokens(total)}${earlier ? ` · ${percent}%` : ''}`)
+      lines.push(`${name} · ${fmtCompact(total)}${earlier ? ` · ${percent}%` : ''}`)
     }
-    for (const segment of snapshot.segments.filter(s => s.earlier === earlier)) {
+    const rows = [...snapshot.segments, ...snapshot.locked].filter(s => s.earlier === earlier).sort((a, b) => a.startIdx - b.startIdx)
+    for (const segment of rows) {
       let hasFolded = false
       for (let index = segment.startIdx; index <= segment.endIdx; index += 1) if (folded.has(index)) hasFolded = true
-      lines.push(`${segment.id.padEnd(4)} seq ${segment.span.low}–${segment.span.high}  ${fmtTokens(segment.tokens).padStart(6)}  ${segment.label}${hasFolded ? mark : ''}`)
+      lines.push(`${(segment.id ?? '—').padEnd(4)} seq ${seqRange(segment.span.low, segment.span.high)}  ${fmtCompact(segment.tokens).padStart(6)}  ${segment.label}${segment.id ? '' : ` [${label.protected}]`}${hasFolded ? label.folded : ''}`)
     }
   }
   return lines.join('\n')
@@ -405,7 +424,7 @@ export function renderIndex(snapshot, folded = new Set()) {
  * @returns {string} one line per node.
  */
 export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
-  const label = LABELS[snapshot.lang]
+  const label = INDEX[snapshot.lang]
   const lines = []
   for (let index = startIdx; index <= endIdx; index += 1) {
     const node = snapshot.nodes[index]
@@ -415,24 +434,24 @@ export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
       case 'assistant': {
         const text = oneLine(blocksText(node.message.content), 100)
         const calls = toolCallsOf(node.message.content).map(call => `${call.name}(${oneLine(call.arguments ?? '', 70)})`)
-        preview = [text && `「${text}」`, calls.length > 0 && `→ ${calls.join('; ')}`].filter(Boolean).join(' ')
+        preview = [text && label.quote(text), calls.length > 0 && `→ ${calls.join('; ')}`].filter(Boolean).join(' ')
         break
       }
       case 'checkpoint':
-        preview = `「${oneLine(checkpointBody(blocksText(node.message.content)), 140)}」`
+        preview = label.quote(oneLine(checkpointBody(withoutNotes(blocksText(node.message.content))), 140))
         break
       case 'other':
         preview = ''
         break
       default:
-        preview = `「${oneLine(blocksText(node.message?.content), 140)}」`
+        preview = label.quote(oneLine(blocksText(node.message?.content), 140))
     }
     const marks = [
       node.locked ? ` [${label.protected}]` : '',
       node.returns ? ` [${label.back}]` : '',
-      folded.has(index) ? (snapshot.lang === 'en' ? ' [folded]' : ' [已折叠]') : '',
+      folded.has(index) ? label.folded : '',
     ].join('')
-    lines.push(`seq ${node.seq} [${tag}] ${fmtTokens(node.tokens)}${marks} ${preview}`.trimEnd())
+    lines.push(`seq ${node.seq} [${tag}] ${fmtCompact(node.tokens)}${marks} ${preview}`.trimEnd())
     if (node.kind === 'checkpoint') {
       const original = originalRange(snapshot.session, [node])
       const outline = []
@@ -440,7 +459,7 @@ export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
       let next = 0
       for (const row of outline) {
         const item = pointEntry(snapshot.session, row, snapshot.lang)
-        const range = row.seq === row.end ? row.seq : `${row.seq}–${row.end}`
+        const range = seqRange(row.seq, row.end)
         while (next < original.length && original[next].seq < row.seq) next++
         const from = next
         while (next < original.length && original[next].seq <= row.end) next++

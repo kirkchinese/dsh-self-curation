@@ -12,6 +12,7 @@ import { lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'n
 import { basename, dirname, join, sep } from 'node:path'
 import { isCompactCheckpointSource } from '@deepseek-ai/dsh-compaction'
 import { nodeText } from './snapshot.js'
+import { ARCHIVE, LABELS, RESULT } from './prompts.js'
 
 /** Longest text of one archive the panel reads in a request. */
 const READ_LIMIT = 400_000
@@ -21,10 +22,7 @@ export const ARCHIVE_DIR = /^session-[a-f0-9]{16}$/
 const MESSAGE_EVENTS = new Set(['user/message', 'assistant/message', 'tool/result', 'system/message', 'developer/message'])
 
 /** How messages are headed in archives and restored passages. */
-export const ROLE = {
-  zh: { user: '用户', context: '注入', checkpoint: '摘要', assistant: '助手', tool: '工具结果', system: '系统提示', developer: '工具变更' },
-  en: { user: 'user', context: 'injected', checkpoint: 'summary', assistant: 'assistant', tool: 'tool result', system: 'system prompt', developer: 'tool update' },
-}
+export const ROLE = { zh: ARCHIVE.zh.roles, en: ARCHIVE.en.roles }
 
 /**
  * Expand checkpoints without a depth cutoff: even a very old thread can be restored.
@@ -98,6 +96,7 @@ export function renderOriginal(session, nodes, lang = 'zh', attachments = undefi
  */
 export function archivedMessages(text, name) {
   const roles = new Map(Object.values(ROLE).flatMap(labels => Object.entries(labels).map(([role, label]) => [label, role])))
+  roles.set(LABELS.oldRole, 'checkpoint')
   const [first, last] = /seq-(\d+)-(\d+)-/.exec(name).slice(1).map(Number)
   const messages = []
   let seq = first - 1
@@ -165,13 +164,13 @@ export class ArchiveStore {
       const prior = seq > 0 && session.eventAt(seq - 1)
       const body = prior?.type === 'compaction/summary' && prior.data.compactionId === message.source.compactionId
         ? nodeText({ message: { content: prior.data.summary } }) : nodeText({ message })
-      const footer = [...body.matchAll(/^(原文存档：|Original archived at: )(.+)$/gm)].at(-1)
+      const footer = [...body.matchAll(LABELS.archive)].at(-1)
       if (!footer) continue
       const path = footer[2]
       const dir = dirname(path)
       const span = ARCHIVE_NAME.exec(basename(path))
       if (span && dirname(dir) === this.dir && ARCHIVE_DIR.test(basename(dir))) {
-        yield { path, nodes: [{ seq }], span: { low: Number(span[1]), high: Number(span[2]) }, lang: footer[1] === '原文存档：' ? 'zh' : 'en' }
+        yield { path, nodes: [{ seq }], span: { low: Number(span[1]), high: Number(span[2]) }, lang: footer[1] === RESULT.zh.archive('') ? 'zh' : 'en' }
       }
     }
   }
@@ -206,9 +205,9 @@ export class ArchiveStore {
       const path = missing ?? join(this.sessionDir(id), `seq-${span.low}-${span.high}-${randomBytes(4).toString('hex')}.md`)
       await mkdir(dirname(path), { recursive: true, mode: 0o700 })
       if (!(await lstat(this.dir)).isDirectory() || !(await lstat(dirname(path))).isDirectory()) throw new Error('invalid archive directory')
-      const header = lang === 'en' ? 'Self-curation archive' : '自整理存档'
+      const header = ARCHIVE[lang].header(id, span.low, span.high, new Date().toISOString())
       const body = renderOriginal(session, nodes, lang, this.ctx?.get?.('attachments'))
-      const text = `# ${header} · ${id} · seq ${span.low}–${span.high}\n# ${lang === 'en' ? 'saved' : '保存于'} ${new Date().toISOString()}\n\n${body}\n`
+      const text = `${header}\n\n${body}\n`
       const size = Buffer.byteLength(text)
       if (admit !== undefined && !await admit(size)) return undefined
       await this.storage?.track(id)

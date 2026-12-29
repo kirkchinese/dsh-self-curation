@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceRanges } from '../src/transaction.js'
+import { Prices } from '../src/price.js'
 import { cmd, lastText } from './helpers.mjs'
 import { makeHost } from './host.mjs'
 
@@ -56,7 +57,8 @@ test('between a replacement and the next request the last ratio still holds, als
 
 test('a request that was sent with other messages is not believed', on({ count: text => claude(text) / 8, filler: chinese }, async (host) => {
   // As when the provider compacts the context itself: the log holds everything, and the request carried a fraction of it.
-  assert.deepEqual(host.engine.sizeUp(host.session, header(host)).rates, { latin: 1, wide: 0.75 })
+  const { latin, wide } = host.engine.sizeUp(host.session, header(host)).rates
+  assert.deepEqual({ latin, wide }, { latin: 1, wide: 0.75 })
 }))
 
 test('a large system prompt stays in the count and does not prevent done', on({
@@ -85,7 +87,7 @@ test('with next to nothing to cut, a curation does not start by itself; asked fo
   await host.dispose()
   const asked = await makeHost({ ...options, idle: true })
   assert.match((await asked.curate()).text, /没有需要整理的内容/)
-  assert.match(lastText(asked.model.calls[0]), /随时可以返回完成/)
+  assert.match(lastText(asked.model.calls[0]), /结束整理，同一次回复中其他指令的结果不再返回；其中有指令失败时不生效/)
   await asked.dispose()
 })
 
@@ -100,10 +102,10 @@ test('cutting what DSH puts back by itself counts as no saving, and the model is
   for (const turn of [4, 5]) host.addTurn(turn)
   await host.curate()
   const [index, tried] = host.model.calls.map(lastText)
-  assert.match(index, /S5 .*系统注入×1（其中 1\.0K 清掉后会自动补回，不省空间）/)
+  assert.match(index, /S5 .*系统注入×1（其中 1k 移除后会自动补回）/)
   assert.match(index, /S3 .*系统注入×1\n/, 'an outdated one is gone for good')
-  assert.match(tried, /1\. 省略 seq 15–15/)
-  assert.match(tried, /2\. 失败：这一段有约 1\.0K 是 DSH 自动放进来的内容/)
+  assert.match(tried, /1\.1 省略 seq 15：/)
+  assert.match(tried, /1\.2 失败：范围中约 1k 是 DSH 自动加入的内容，移除后会重新加入，上下文不会变小/)
   const record = await host.lastRecord()
   const [cut] = record.rounds[0].applied
   assert.ok(cut.returningTokens > 1000)
@@ -213,4 +215,122 @@ test('looking at the size does not change it', on({ turns: 8, filler: 'x'.repeat
   near(first.totalTokens, host.realTokens(), 0.05, 'the context')
   for (let look = 0; look < 5; look += 1) assert.deepEqual(host.engine.sizeUp(host.session, header(host)).nodes, first.nodes)
   assert.deepEqual(first.again().nodes, first.nodes)
+}))
+
+/** Append one answered request to a session, as a provider reports it. */
+function answered(host, turn, { prompt, output, reasoning = 0, text = '好的', user = '继续', result, route = header(host).config }) {
+  const { session } = host
+  const at = { turn, step: 1 }
+  session.append('turn/start', { turn })
+  session.append('step/start', at)
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: user }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  if (result) session.append('user/message', createUserMessage({ content: result, source: { kind: 'user' } }), { surfaceOp: 'append' })
+  const message = createAssistantMessage({ source: route, content: [{ type: 'reasoning', text: '想了一下' }, { type: 'text', text }] })
+  session.append('assistant/message', { ...at, message, usage: { inputTokens: prompt, outputTokens: output, reasoningTokens: reasoning }, stream: [] }, { surfaceOp: 'append' })
+  session.append('step/end', at)
+  session.append('turn/end', { turn, reason: { kind: 'completed' } })
+}
+const total = (host, prices = host.engine) => (prices.sizeUp ? prices.sizeUp(host.session, header(host)) : prices.size({ session: host.session, header: header(host), meter: host.ctx.get('tokenMeter') }))
+/** Replace the middle of the surface the way a compaction does. */
+const compact = (host, keep = 0) => replace(host, host.session.surface.nodes.slice(1, host.session.surface.nodes.length - keep))
+const replace = (host, ...ranges) => {
+  const text = [{ type: 'text', text: chinese }]
+  const items = ranges.map(range => ({ seqs: range.map(Number), content: text, summary: text, provider: 'fake', model: 'fake' }))
+  for (const done of replaceRanges({ session: host.session, meter: host.ctx.get('tokenMeter'), items })) assert.ok(done.ok, done.error)
+}
+
+test('an answer costs the output it reported, though the log holds only a summary of its reasoning', on({ turns: 2, idle: true, count: claude, filler: chinese }, async (host) => {
+  const before = total(host).totalTokens
+  answered(host, 3, { prompt: before + 10, output: 8000, reasoning: 7900 })
+  near(total(host).totalTokens, before + 10 + 8000, 0.01, 'with an answer no request has carried yet')
+  // The next request carries it, and the price of text has not gone up because of it.
+  const { rates } = total(host)
+  answered(host, 4, { prompt: before + 10 + 8000 + 20, output: 10 })
+  near(total(host).rates.wide, rates.wide, 0.05, 'the price of Chinese')
+}))
+
+test('right after a compaction, a plugin that just started prices by the requests before it', on({ turns: 8, idle: true, count: claude, filler: chinese }, async (host) => {
+  compact(host)
+  const fresh = total(host, new Prices())
+  near(fresh.totalTokens, host.realTokens(), 0.05, 'the context')
+  assert.equal(fresh.estimated, 'replaced')
+  // DSH takes what it counts for the removed part off the last request, and it counts too little.
+  assert.ok(fresh.totalTokens * 3 < host.ctx.get('tokenMeter').measure(host.session).totalTokens)
+}))
+
+test('a plugin that just started also prices by them when several passages were replaced at once', on({ turns: 8, idle: true, system: 'a'.repeat(160_000), filler: 'x'.repeat(500), count: text => Math.ceil(text.length / 2) }, async (host) => {
+  // The system prompt is most of the request, so the prices learned from it decide the size.
+  const nodes = [...host.session.surface.nodes]
+  replace(host, nodes.slice(1, 3), nodes.slice(5, 7))
+  const fresh = total(host, new Prices())
+  near(fresh.totalTokens, host.realTokens(), 0.05, 'the context')
+  // Whoever has seen the requests knows no more than that.
+  near(fresh.totalTokens, total(host).totalTokens, 0.05, 'the plugin that ran all along')
+}))
+
+test('reasoning that a model leaves out after a replacement is expected to go the next time', on({ turns: 2, idle: true, count: claude, filler: chinese }, async (host) => {
+  let size = total(host).totalTokens
+  const work = (turn) => {
+    for (let step = 0; step < 4; step += 1) {
+      answered(host, turn + step, { prompt: size + 10, output: 5000, reasoning: 4900 })
+      size += 5010
+    }
+  }
+  work(3)
+  compact(host, 8)
+  const expected = total(host).totalTokens
+  // The four answers stay, their reasoning does not.
+  answered(host, 7, { prompt: expected - 4 * 4900 + 10, output: 100 })
+  near(total(host).totalTokens, expected - 4 * 4900 + 110, 0.01, 'after the request told')
+  size = total(host).totalTokens
+  work(8)
+  compact(host, 8)
+  const again = total(host)
+  near(again.totalTokens, host.realTokens() + 400, 0.1, 'the second time, before a request')
+  assert.ok(again.nodes.slice(-8).reduce((sum, node) => sum + node.tokens, 0) < 2000)
+}))
+
+test('an image counts by its size until a request tells, and nothing once DSH leaves it out', on({ turns: 3, idle: true, count: claude, filler: chinese }, async (host) => {
+  const image = (width, height) => ({ type: 'image', attachment: { attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', width, height, bytes: 1000 } })
+  const size = total(host)
+  const message = content => createUserMessage({ content, source: { kind: 'user' } })
+  const text = size.estimate(message([{ type: 'text', text: 'look' }]))
+  const of = (...at) => size.estimate(message([{ type: 'text', text: 'look' }, image(...at)])) - text
+  assert.ok(of(1000, 1000) > 1200 && of(1000, 1000) < 1600, String(of(1000, 1000)))
+  assert.ok(of(300, 300) < 350 && of(8000, 8000) < 3600)
+}))
+
+test('the panel says when a size is an estimate, and stops when a request has told', on({ turns: 8, idle: true, count: claude, filler: chinese }, async (host) => {
+  const estimated = async () => (await host.engine.overview('session-real')).estimated
+  assert.equal(await estimated(), undefined)
+  compact(host)
+  assert.equal(await estimated(), 'replaced')
+  host.addTurn(9)
+  assert.equal(await estimated(), undefined)
+  const use = model => { host.agent.model = { current: () => ({ provider: 'fake', model }) } }
+  use('other')
+  assert.equal(await estimated(), 'model')
+  // Back again, what the other model added is an estimate until this one has answered.
+  const { totalTokens } = total(host)
+  answered(host, 10, { prompt: totalTokens, output: 10, route: { provider: 'fake', model: 'other' } })
+  assert.equal(await estimated(), undefined)
+  use('fake')
+  assert.equal(await estimated(), 'model')
+  host.addTurn(11)
+  assert.equal(await estimated(), undefined)
+  compact(host)
+  assert.equal(await estimated(), 'replaced')
+}))
+
+test('an answer whose usage nobody reported still tells which model it came from', on({ turns: 2, idle: true }, async (host) => {
+  const estimated = async () => (await host.engine.overview('session-real')).estimated
+  assert.equal(await estimated(), undefined)
+  host.agent.model = { current: () => ({ provider: 'fake', model: 'other' }) }
+  assert.equal(await estimated(), 'model')
+}))
+
+test('during the first request of a conversation there is no earlier one to speak of', on({ turns: 1, idle: true, count: claude }, async (host) => {
+  const session = await host.open('session-new')
+  session.session.append('request/header', { header: header(host), reason: 'initial' })
+  assert.equal((await host.engine.overview('session-new')).estimated, undefined)
 }))

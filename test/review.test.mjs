@@ -69,7 +69,7 @@ for (const [scenario, action] of [['no new mark', null], ['later mark', drop('S3
 }
 
 test('rewriting twice updates the position each time, even with no later marks', on({ curation: { maxSteps: 1 }, script: [
-  reply(notes(A), mark(base)), notes(B), reply(notes('NOTES-C 最终'), DONE),
+  reply(notes(A), mark(base)), notes(B), reply(notes('NOTES-C 最终的要点，取代前面写的两份'), DONE),
 ] }, async h => {
   await h.curate()
   assert.equal(all(h).split('NOTES-C 最终').length, 2)
@@ -107,12 +107,12 @@ test('growth is warned about in mark and preview; confirming needs a later reply
   reply(mark(dialogue), cmd({ op: 'preview' }), DONE, DONE), DONE,
 ], async (h, planOf) => {
   const plan = planOf({ compactsAt: 50000 })
-  assert.match(plan.mark([dialogue]), /整理后会比现在还大（.* → .*）/)
-  assert.match(plan.preview(), /整理后会比现在还大/)
+  assert.match(plan.mark([dialogue]), /整理后上下文变大（.* → .*）/)
+  assert.match(plan.preview(), /整理后上下文变大/)
   assert.ok(plan.projectedTotal() > plan.totalBefore)
   await h.curate()
   assert.equal(h.model.calls.length, 3)
-  assert.match(lastText(h.model.calls[2]), /再发一次 done/)
+  assert.match(lastText(h.model.calls[2]), /再次发送 done 会按此结束/)
   const record = await h.lastRecord()
   assert.ok(record.after > record.before)
   assert.equal(record.outcome, 'done')
@@ -125,7 +125,7 @@ test('growth into the DSH line or beyond capacity is blocked, even on repeated d
     const plan = planOf(policy)
     plan.mark([dialogue])
     for (let n = 0; n < 2; n++) {
-      assert.match(plan.done(), /马上又被压|放不下/)
+      assert.match(plan.done(), /会立即触发 DSH 压缩或超出窗口，done 未生效/)
       assert.equal(plan.committed, false)
     }
   }

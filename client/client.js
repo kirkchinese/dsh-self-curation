@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const PACKAGE = '@kirkchinese/dsh-self-curation'
     /** Replacing the package brings a new page at once, but DSH keeps the other half until it restarts. */
-    const VERSION = '1.0.0-rc.4'
+    const VERSION = '1.0.0-rc.5'
     const ROW_ID = 'self-curation-engine'
     const TAB_ID = PACKAGE
     const TAB_KIND = 'self-curation'
@@ -181,6 +181,10 @@ window.__ModuleLoader__.load({
         button: '整理', buttonOff: '整理 · 关', used: '上下文用量', at: n => `${n} 时整理`, left: n => `还能聊约 ${n} token，之后模型会自己整理一次。`,
         retry: n => `再聊约 ${n} token，模型会再试一次。`, later: n => `再聊约 ${n} token，模型才会再次整理。`,
         due: '已到整理线，模型会在下一步开始前整理。', fallback: 'DSH 自带的压缩可能先开始。',
+        about: n => `约 ${n}`, estimated: {
+          replaced: '这是估算：压缩或整理之后还没发过消息。DSH 其他地方显示的用量这时通常偏高，发一条消息后就会更新。',
+          model: '这是估算：换模型之后还没发过消息。不同模型对同样内容的计数不一样。',
+        },
         cold: '下次发消息后，这里会显示上下文用量。', disabled: '自整理已关闭，由 DSH 自带的压缩处理。',
         disabledAlone: '自整理已关闭，DSH 自带的压缩也不会自动开始。快满时请输入 /compact。',
         automatic: '自动整理这个对话', manualOnly: '这个对话不自动整理。',
@@ -201,11 +205,12 @@ window.__ModuleLoader__.load({
         pointTitle: '标题', pointNotes: '要点（可选）', pointLabel: '要点', emptyPoints: '做完一段工作时，可以存下进度，稍后从这里查看原文。',
         pointKinds: { user: '手动存档', model: '模型存档', compaction: '压缩前', curation: '整理前' }, readPoint: '查看原文', noText: '这段没有文字消息。',
         pageBack: '上一页', pageNext: '下一页', older: '更早的记录', history: '最近的整理 · 所有对话', empty: '还没有整理记录。',
-        manual: '手动', auto: '自动', whileIdle: '闲置时', minutes: '分钟', done: '整理完成', nothing: '这次没有需要整理的内容。',
+        manual: '手动', auto: '自动', whileIdle: '闲置时', minutes: '分钟', done: '整理完成', nothing: '这次没有需要整理的内容。', notesOnly: '要点已更新',
         stopped: '已停止', cancelled: '已取消', interrupted: '程序退出或插件关闭，整理中断', partial: '没整理到位',
         unchanged: '没有改动', kept: '保留已整理的部分', more: '对话可以继续。',
         summarized: n => `概括 ${n} 处`, dropped: n => `省略 ${n} 处`, failed: n => `另有 ${n} 处未改动。`,
         duration: s => s < 60 ? `用时 ${s} 秒` : `用时 ${Math.floor(s / 60)} 分 ${s % 60} 秒`,
+        space: (used, all) => `整理过程占用 ${used}，可用 ${all}。`,
         details: '查看改动', collapse: '收起', turn: n => `第 ${n} 轮对话`, original: '原文', summary: '概括', omitted: '省略', why: '省略说明',
         roles: { user: '用户', assistant: '助手', tool: '工具结果', context: '系统注入', checkpoint: '之前的概括', system: '系统提示', developer: '工具变更' },
         compare: '对照原文', noArchive: '没有可用的存档，原文仍在对话记录里。', truncated: '原文太长，只显示开头部分。',
@@ -269,6 +274,10 @@ window.__ModuleLoader__.load({
         button: 'Curate', buttonOff: 'Curate · off', used: 'Context used', at: n => `Curate at ${n}`, left: n => `About ${n} tokens left before the model curates this conversation.`,
         retry: n => `The model will try again after about ${n} more tokens.`, later: n => `Automatic curation will wait for about ${n} more tokens.`,
         due: 'The model will curate before the next step.', fallback: 'DSH may compact the context first.',
+        about: n => `~${n}`, estimated: {
+          replaced: 'Estimated: no message has been sent since the compaction or curation. The usage DSH shows elsewhere is usually too high until you send one.',
+          model: 'Estimated: no message has been sent to this model yet. Models count the same content differently.',
+        },
         cold: 'Usage will appear after your next message.', disabled: 'Self-curation is off. DSH handles compaction.',
         disabledAlone: 'Self-curation is off, and DSH will not compact by itself either. Type /compact before the conversation fills up.',
         automatic: 'Auto-curate this conversation', manualOnly: 'This conversation is not curated automatically.',
@@ -289,10 +298,11 @@ window.__ModuleLoader__.load({
         pointTitle: 'Title', pointNotes: 'Notes (optional)', pointLabel: 'Notes', emptyPoints: 'Save your progress at a milestone, then return here to read the originals.',
         pointKinds: { user: 'Manual checkpoint', model: 'Model checkpoint', compaction: 'Before compaction', curation: 'Before curation' }, readPoint: 'Read originals', noText: 'No text messages in this passage.',
         pageBack: 'Previous page', pageNext: 'Next page', older: 'Older entries', history: 'Recent curations · All conversations', empty: 'No curations yet.',
-        manual: 'Manual', auto: 'Automatic', whileIdle: 'While idle', minutes: 'min', done: 'Curated', nothing: 'Nothing needed curating this time.',
+        manual: 'Manual', auto: 'Automatic', whileIdle: 'While idle', minutes: 'min', done: 'Curated', nothing: 'Nothing needed curating this time.', notesOnly: 'Notes renewed',
         stopped: 'Stopped', cancelled: 'Cancelled', interrupted: 'DSH or the plugin stopped during curation', partial: 'Curation incomplete',
         unchanged: 'No changes', kept: 'Changes kept', more: 'You can keep chatting.',
         summarized: n => `${n} summarized`, dropped: n => `${n} omitted`, failed: n => `Could not apply ${n} more.`, duration: s => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`,
+        space: (used, all) => `The curation itself used ${used} of ${all} available.`,
         details: 'Review changes', collapse: 'Collapse', turn: n => `Turn ${n}`, original: 'Original', summary: 'Summary', omitted: 'Omitted', why: 'Reason for omission',
         roles: { user: 'User', assistant: 'Assistant', tool: 'Tool result', context: 'Added by the system', checkpoint: 'Earlier summary', system: 'System prompt', developer: 'Tool update' },
         compare: 'Compare with original', noArchive: 'No archive available. The original is still in the conversation log.', truncated: 'Showing only the beginning of this long original.',
@@ -382,6 +392,7 @@ window.__ModuleLoader__.load({
 .scx-box,.scx-warning{padding:12px 14px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-interactive-bg-hover)}
 .scx-warning{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 8%,transparent);font-size:var(--dsh-content-font-size-secondary,13px)}
 .scx-warning .scx-note{margin-top:4px;font-size:.94em}
+.scx-box>.scx-stack+.scx-note{margin-top:10px}
 .scx-link,.scx-disclosure,.scx-trigger{font:inherit;line-height:inherit;color:inherit;background:none;border:0;padding:0;text-align:start;cursor:pointer;border-radius:var(--dsw-radius-sm)}
 .scx-link{color:color-mix(in srgb,var(--dsw-alias-link) 78%,var(--dsw-alias-label-primary));font-size:var(--dsh-content-font-size-secondary,13px)}
 .scx-link:hover{text-decoration:underline}
@@ -533,7 +544,7 @@ window.__ModuleLoader__.load({
       const turn = firstTurn && t.turn(lastTurn > firstTurn ? `${firstTurn}–${lastTurn}` : firstTurn)
       const archived = mark.archive && !summary.cleared
       return div('scx-entry scx-stack',
-        div('scx-between', div('scx-label', [turn, time(from, t)].filter(Boolean).join(' · ')), note(delta(mark.rangeTokens, mark.replacementTokens))),
+        div('scx-between', div('scx-label', [turn, time(from, t)].filter(Boolean).join(' · ')), note(delta(mark.ownRange ?? mark.rangeTokens, mark.ownTokens ?? mark.replacementTokens))),
         opening && note(opening),
         !summary.cleared && div('scx-passage', h('span', { className: 'scx-label' }, mark.action !== 'drop' ? t.summary : t.omitted), mark.text && ` · ${mark.text}`),
         mark.facts && note(mark.facts),
@@ -555,7 +566,8 @@ window.__ModuleLoader__.load({
         value.note && note(t.request, value.note), value.cleared && note(t.cleared),
         value.notes && div('scx-stack', div('scx-label', t.notes), passage(t.notes, value.notes)),
         summary.failed > 0 && note(t.failed(summary.failed)),
-        entries.map(({ mark, index }) => h(Passage, { key: index, app, t, summary: value, mark, index, onRestored })))
+        entries.map(({ mark, index }) => h(Passage, { key: index, app, t, summary: value, mark, index, onRestored })),
+        summary.spaceUsed > 0 && note(t.space(tokens(summary.spaceUsed), tokens(summary.space))))
     }
 
     function RecordRow({ app, t, summary: s, chat, onRestored, point }) {
@@ -565,14 +577,15 @@ window.__ModuleLoader__.load({
       // The button that was pressed is gone after a restore.
       const restored = () => { setTimeout(() => toggle.current?.focus()); onRestored?.() }
       const changed = s.summarized + s.dropped > 0
-      const nothing = !changed && ['done', 'nothing-curatable'].includes(s.outcome)
+      const notesOnly = !changed && s.notesChanged
+      const nothing = !changed && !notesOnly && ['done', 'nothing-curatable'].includes(s.outcome)
       const partial = ['error', 'gave-up', 'no-room'].includes(s.outcome)
-      const title = nothing ? t.nothing : partial ? t.partial : (t[s.outcome] ?? t.done)
+      const title = nothing ? t.nothing : notesOnly && s.outcome === 'done' ? t.notesOnly : partial ? t.partial : (t[s.outcome] ?? t.done)
       const details = changed ? [delta(s.before, s.after), s.summarized > 0 && t.summarized(s.summarized),
-        s.dropped > 0 && t.dropped(s.dropped), t.duration(Math.max(1, Math.round(s.durationMs / 1000)))] : !nothing && [t.unchanged]
+        s.dropped > 0 && t.dropped(s.dropped), t.duration(Math.max(1, Math.round(s.durationMs / 1000)))] : notesOnly ? s.outcome !== 'done' && [t.notesOnly] : !nothing && [t.unchanged]
       const kept = changed && ['stopped', 'cancelled', 'interrupted'].includes(s.outcome) && t.kept
       const text = [title, kept, ...(details || []), partial && t.more].filter(Boolean).join(' · ')
-      const undoLink = changed && (s.undone ? link(t.undone, () => app.api.open(s.undone.sessionId)) : link(t.undo, () => setUndo(true)))
+      const undoLink = (changed || notesOnly) && (s.undone ? link(t.undone, () => app.api.open(s.undone.sessionId)) : link(t.undo, () => setUndo(true)))
       const label = !chat && changed ? h('span', { className: 'scx-stack scx-summary' },
         h('span', { className: 'scx-label' }, `${title} · ${details[0]}`),
         h('span', { className: 'scx-note' }, [...details.slice(1), kept, partial && t.more].filter(Boolean).join(' · '))) : text
@@ -624,11 +637,12 @@ window.__ModuleLoader__.load({
         enabled && subagent && data.config.subagents && note(t.follows),
         div('scx-between', div('scx-label', t.used), known && note(`${Math.round(used / policy.window * 100)}%`)),
         known ? h(React.Fragment, null,
-          div('scx-usage', h('strong', null, tokens(used)), note(`/ ${tokens(policy.window)} tokens`)),
+          div('scx-usage', h('strong', null, data.estimated ? t.about(tokens(used)) : tokens(used)), note(`/ ${tokens(policy.window)} tokens`)),
           h('div', { className: 'scx-bar' },
             h('div', { className: 'scx-fill', style: { width: `${Math.min(100, used / policy.window * 100)}%` } }),
             lines.map(([key, count, label]) => h('span', { key, className: 'scx-tick', 'data-line': key, title: label, style: { left: `${Math.min(100, count / policy.window * 100)}%` } }))),
           !!lines.length && div('scx-between scx-note', lines.map(([key, , label]) => h('span', { key, className: 'scx-inline' }, h('i', { className: 'scx-key', 'data-line': key }), label))),
+          data.estimated && note(t.estimated[data.estimated]),
           showRequests && data.toolPending && note(t.waiting))
           : note(data.policyError ? t.unavailable : t.cold),
         hint && note(hint),
@@ -863,9 +877,10 @@ window.__ModuleLoader__.load({
       const when = block.args.text('when')
       const result = phase === 'result' && block.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
       const rejected = block.isError || block.meta?.accepted === false
-      const saved = when === 'later' && !block.isError
-      const deferred = /立即整理被系统拒绝|Immediate curation declined/.test(result || '')
-      const timing = rejected ? t.declined : when === 'now' && !deferred ? t.beforeStep : t.afterTurn
+      // Rows written by 1.0.0-rc.4 and before say later, now and the older sentence.
+      const saved = ['none', 'later'].includes(when) && !block.isError
+      const deferred = /不能在下一步之前整理|Not possible before the next step|立即整理被系统拒绝|Immediate curation declined/.test(result || '')
+      const timing = rejected ? t.declined : ['next_step', 'now'].includes(when) && !deferred ? t.beforeStep : t.afterTurn
       return div('scx-request scx-stack scx-note',
         h('button', { type: 'button', className: 'scx-disclosure', 'aria-expanded': expanded, onClick: toggle },
           icon(Layers), saved ? (phase === 'result' ? t.savedPoint : t.saveOnly) : `${t.ask} · ${timing}`, icon(expanded ? Down : Right, 14)),

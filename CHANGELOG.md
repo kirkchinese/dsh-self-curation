@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0-rc.5 (2026-12-29)
+
+- More accurate sizes. An answer counts as the output tokens its request reported, including reasoning the log does not hold. The system prompt and the tools have a price of their own. Right after a compaction, prices come from the requests before it. Replayed on 1,507 real conversations, the median error of the first size after a compaction fell from 7.9% to 2.4%, and from 32% to 2.7% when the plugin had just been installed.
+- After a compaction, a curation or a change of model, the panel marks the size as an estimate until the next message and explains why DSH shows a different one.
+- The reminder for the model is now one line of data, `[CONTEXT | used | request_from | auto_at]`, without instructions. When to ask for a curation is part of the tool description. The line appears when requests become possible, and again after every further 10% of the window.
+- One set of notes per conversation. They stay from curation to curation until the model writes them again, and then the new ones take their place. Notes of earlier versions that stand side by side become one at the next curation. A remark such as “unchanged” no longer replaces them, whether it comes with a request or during the curation. Notes can be renewed alone, and undoing the curation brings the old ones back. A restored passage keeps the notes it carried, and undoing an earlier curation keeps the latest ones.
+- A curation shows the message the conversation goes on with, so that what it needs can be kept or looked up. Protected messages are listed where they stand.
+- Searching originals lists whole lines with their numbers, says how many match and whether these are all, and names the words that match nothing. What is not found as written is looked for without regard to punctuation and spaces, then as separate words on one line. Results of earlier look-ups are left out. During a curation, one look-up can return up to three times as much, and matches in plain sight are only pointed at.
+- An earlier summary can be corrected with a longer one, up to the length of its originals. A mark that would save nothing leaves its range as it is, and the curation can still finish in the same reply.
+- Made for many curations in a row. Short passages stay as they are at first. Once many have piled up, finished ones are merged, with names, identifiers, numbers and decisions written out one by one, and agreements that still hold go into the notes.
+- The details of a curation show how much space it took and how much it had.
+- Every text for the model has been rewritten: neutral, each rule stated once, the same in Chinese and English, all in `src/prompts.js`. The guide lists what the plugin puts in a conversation.
+- `when` of `curate_context` takes `turn_end`, `next_step` or `none`. Until now these were `turn_end`, `now` and `later`.
+
 ## 1.0.0-rc.4 (2026-12-28)
 
 The first public version.

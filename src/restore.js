@@ -11,29 +11,28 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { buildSessionHeader, checkSessionLog } from '@deepseek-ai/dsh-session'
 import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import { ROLE, originalMessages } from './archive.js'
+import { carriers, notesWithout, withNotes } from './notes.js'
 import { TOO_SMALL } from './policy.js'
 import { headerAfterSwitch } from './route.js'
 import { replaceRanges } from './transaction.js'
+import { ARCHIVE, RESULT } from './prompts.js'
 
 /** Render history as quoted material. Never promote reasoning or replay a tool call as an action. */
-function originalContent(session, replacementSeq, lang, notesChars) {
-  const en = lang === 'en'
+function originalContent(session, replacementSeq, lang) {
+  const t = ARCHIVE[lang]
   const roles = ROLE[lang] ?? ROLE.zh
   const content = []
   const text = (value) => {
     if (content.at(-1)?.type === 'text') content.at(-1).text += value
     else content.push({ type: 'text', text: value })
   }
-  text(en ? 'The following is restored history, not a new message from the user.' : '以下是还原的对话原文，不是用户现在说的话。')
-  // Read from the live replacement, even after the separate history record was cleared.
-  if (notesChars) {
-    const message = session.deriveEventMessage(session.eventAt(replacementSeq))
-    const prefix = message.content[0]?.text?.match(/^<compacted-summary>\n((?:【整理要点 · |\[Curation notes · )[^]*)/m)?.[1]
-    if (prefix) text(`\n\n${prefix.slice(0, notesChars)}`)
-  }
+  text(RESULT[lang].restored)
+  // The notes stay in front of the passage, unless they are outdated: before rc.5 every curation left its own.
+  const notes = carriers(session).at(-1)
+  if (notes?.seq === replacementSeq) text(`\n\n${notes.block}`)
   for (const { seq, message } of originalMessages(session, [{ seq: replacementSeq }])) {
     const role = message.role === 'user' && message.source.kind !== 'user' ? 'context' : message.role
-    const failed = message.isError ? (en ? ' (failed)' : '（失败）') : ''
+    const failed = message.isError ? t.failed : ''
     text(`\n\n#${seq} ${roles[role]}${role === 'tool' ? ` ${message.toolCallId}${failed}` : ''}\n`)
     for (const block of message.content) {
       switch (block.type) {
@@ -45,7 +44,7 @@ function originalContent(session, replacementSeq, lang, notesChars) {
           content.push(block)
           break
         case 'tool-call':
-          text(`\n${en ? 'tool call' : '工具调用'} ${block.id}: ${block.name}(${block.arguments})`)
+          text(`\n${t.call} ${block.id}: ${block.name}(${block.arguments})`)
           break
         case 'tool-addition':
         case 'tool-removal':
@@ -127,6 +126,18 @@ function undoSeed(events, commandId) {
   return { seed, laterCurations: later.size }
 }
 
+/** The same log with other notes in some of its replacements. The event before each of them holds its summary. */
+function renewNotes(events, changes) {
+  const out = [...events]
+  for (const [seq, block] of changes) {
+    const [{ data }, { data: message }] = events.slice(seq - 1, seq + 1)
+    const { content, local } = withNotes(message.content, data.summary[0].text, block)
+    out[seq - 1] = { ...events[seq - 1], data: { ...data, summary: [{ type: 'text', text: local }] } }
+    out[seq] = { ...events[seq], data: { ...message, content } }
+  }
+  return out
+}
+
 /** Price the real replay, including provider usage anchors, attachments and tools. Never register or persist a preview. */
 function replay(ctx, seed) {
   const id = `session-${randomUUID()}`
@@ -152,10 +163,10 @@ function markSeed(events, item) {
  * new or changed nodes and their suffix need reading again. GPT subscription
  * keys include the session id, so a new conversation starts cold there.
  */
-function reread(session, size, events, from, route, undo) {
+function reread(session, size, events, from, route, undo, renewed) {
   if (undo && (route.provider === 'codex-chatgpt' || /^gpt-/i.test(route.model))) return size.totalTokens
   // Images DSH has left out since then were still part of the cached prefix.
-  const changed = new Set(events.slice(from).flatMap(event => (event.type === 'image/offload' ? event.data.targets.map(target => target.seq) : [])))
+  const changed = new Set([...renewed.keys(), ...events.slice(from).flatMap(event => (event.type === 'image/offload' ? event.data.targets.map(target => target.seq) : []))])
   const start = size.nodes.findIndex(node => {
     if (changed.has(node.seq)) return true
     if (node.seq < from) return false
@@ -195,10 +206,11 @@ async function perform({ ctx, engine, sessionId, record, mark }, agent, signal, 
   record = await engine.records.get(sessionId, record.id)
   if (!record?.commandId || record.sessionId !== sessionId) return missing
   const marks = record.rounds.flatMap(round => round.applied ?? [])
+  const all = [...marks, ...record.rounds.flatMap(round => round.notesMoved ?? [])]
   const undo = mark === undefined
   const target = marks[mark]
   if (undo ? record.undone : target?.restored) return { possible: false, reason: 'done' }
-  const selected = undo ? marks : [target]
+  const selected = undo ? all : [target]
   if (!selected.length || !selected.every(m => matches(session, m, record.commandId))) return missing
   if (!undo && !session.surface.nodes.includes(target.replacementSeq)) return { possible: false, reason: 'superseded' }
   const header = session.requestHeader()
@@ -207,8 +219,8 @@ async function perform({ ctx, engine, sessionId, record, mark }, agent, signal, 
   const lang = record.lang ?? engine.roomLanguage(session)
   const item = undo ? undefined : {
     provider, model, seqs: [target.replacementSeq],
-    content: originalContent(session, target.replacementSeq, lang, target.notesChars),
-    summary: [{ type: 'text', text: lang === 'en' ? 'Restored original messages.' : '已还原原文。' }],
+    content: originalContent(session, target.replacementSeq, lang),
+    summary: [{ type: 'text', text: ARCHIVE[lang].restored }],
   }
   const next = headerAfterSwitch(header, agent.model?.current())
   const policy = await engine.policyFor(agent, next, signal).catch(error => {
@@ -218,17 +230,22 @@ async function perform({ ctx, engine, sessionId, record, mark }, agent, signal, 
   })
   const events = await session.readEvents()
   signal.throwIfAborted()
-  const { seed, laterCurations } = undo ? undoSeed(events, record.commandId) : { seed: markSeed(events, item), laterCurations: 0 }
-  const copy = replay(ctx, seed)
+  let { seed, laterCurations } = undo ? undoSeed(events, record.commandId) : { seed: markSeed(events, item), laterCurations: 0 }
+  let copy = replay(ctx, seed)
+  const from = undo ? Math.min(...all.map(item => item.initialSeq ?? item.replacementSeq)) : events.length
+  const renewed = undo ? notesWithout(session, copy, events, record.commandId, from) : new Map()
+  if (renewed.size) {
+    seed = renewNotes(seed, renewed)
+    copy = replay(ctx, seed)
+  }
   if (next !== header) engine.sizeUp(session, header)
   const now = engine.sizeUp(session, next)
   const after = engine.sizeUp(copy, next, { draft: true, like: undo ? undefined : session })
   const overThreshold = after.totalTokens >= policy.threshold
   if (preview) {
-    const from = undo ? marks[0].initialSeq ?? marks[0].replacementSeq : events.length
     return {
       possible: true, tokensNow: now.totalTokens, tokensAfter: after.totalTokens,
-      rereadTokens: reread(copy, after, seed, from, next.config, undo), laterCurations,
+      rereadTokens: reread(copy, after, seed, from, next.config, undo, renewed), laterCurations,
       // DSH goes by its own count.
       overThreshold, overCompaction: policy.compactsAt !== null && after.dshTokens >= policy.compactsAt,
     }

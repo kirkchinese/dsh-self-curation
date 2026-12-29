@@ -3,8 +3,9 @@ import { lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir, stat } from
 import { dirname, join } from 'node:path'
 import { ARCHIVE_DIR, ARCHIVE_NAME, writePrivate } from './archive.js'
 import { RECORD_NAME, redact, sessionDirName } from './records.js'
+import { ARCHIVE } from './prompts.js'
 
-const NOTICE = '用户已清空这份存档，原文仍在会话记录里。\nArchive cleared by the user. The original is still in the session log.\n'
+const NOTICE = `${ARCHIVE.zh.cleared}\n${ARCHIVE.en.cleared}\n`
 const OWNER = '.session'
 
 /** A process killed between write and rename cannot run its own cleanup. */

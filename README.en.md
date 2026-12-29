@@ -106,7 +106,7 @@ It can judge wrong, but the originals are still in the session log. The model ca
 <details>
 <summary><b>Does it work with Claude and GPT?</b></summary>
 
-Yes. By default the model of the conversation does the curating. So far the results have only been measured on DeepSeek; with Claude and GPT, only the mechanics have been tested, against a simulated service. Good or bad, please [tell me](https://github.com/kirkchinese/dsh-self-curation/issues) how it goes.
+Yes. By default the model of the conversation does the curating. Only DeepSeek has been measured against DSH's own compaction so far. Claude Opus 5.6 and GPT-6.3 have curated four of the author's own long conversations, five times in all; each curation finished in one go, and the work went on. Good or bad, please [tell me](https://github.com/kirkchinese/dsh-self-curation/issues) how it goes.
 
 </details>
 

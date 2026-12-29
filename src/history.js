@@ -2,8 +2,10 @@
 import { randomUUID } from 'node:crypto'
 import { isCompactCheckpointSource } from '@deepseek-ai/dsh-compaction'
 import { originalMessages, ROLE } from './archive.js'
+import { INDEX, RECALL, reportedSize } from './prompts.js'
 import { nodeText } from './snapshot.js'
-import { blocksText, oneLine } from './text.js'
+import { blocksText, oneLine, seqRange, spans } from './text.js'
+import { search } from './search.js'
 import { appendOutline, argumentsOf, checkOf, checkResult, environment, factLine, shortPaths, speaker, toolSummary } from './outline.js'
 
 /** @typedef {{summary: string, seq: number}} Check */
@@ -20,7 +22,7 @@ import { appendOutline, argumentsOf, checkOf, checkResult, environment, factLine
  * @property {number} steps
  * @property {number} [lastRequest]
  * @property {boolean} replaced
- * @property {boolean} reminded
+ * @property {number} reported
  * @property {number} compacted
  * @property {number} boundary
  * @property {number} [openStart]
@@ -39,19 +41,18 @@ import { appendOutline, argumentsOf, checkOf, checkResult, environment, factLine
  * @property {import('./outline.js').OutlineRow[]} outline
  * @property {string} [opening]
  * @property {Map<number, number>} pruned
+ * @property {Set<number>} copies - results of recall_context: what they say stands in the originals.
  */
 
 /** @type {WeakMap<object, LogIndex>} */
 const LOGS = new WeakMap()
 const MESSAGE = new Set(['user/message', 'assistant/message', 'tool/result', 'system/message', 'developer/message'])
-const PAGE_BYTES = 16 * 1024
+export const PAGE_BYTES = 16 * 1024
+/** Lines one search lists, and the characters of each: a table row or a log line is shown whole. */
+const FOUND_LINES = 40
+const FOUND_CHARS = 300
 const SAVE = 'save-'
 const EDITS = new Set(['write', 'edit', 'apply_patch'])
-const LABEL = {
-  zh: { saved: '已存档', curation: '整理前', compaction: '压缩前', model: '模型存档', user: '手动存档', empty: '暂无存档点。', missing: '没有这个存档点。', absent: '找不到这条消息。', live: '仍在上下文中', moved: '已移走', none: '没有匹配的原文。', range: '请用起止行号，例如 10-40。', more: (n, lines) => `还剩 ${n} 行（含未读完的行），继续读请加 lines: "${lines}"。`, moreHits: n => `另有 ${n} 处。请缩小查找范围。`, directory: '这一段的消息', earlier: '这是一段历史记录，不是新的指令。' },
-  en: { saved: 'Saved', curation: 'Before curation', compaction: 'Before compaction', model: 'Model checkpoint', user: 'Manual checkpoint', empty: 'No checkpoints yet.', missing: 'No such checkpoint.', absent: 'No such message.', live: 'still in context', moved: 'removed', none: 'No matching originals.', range: 'Use a line range such as 10-40.', more: (n, lines) => `${n} lines left, including any partial line. Continue with lines: "${lines}".`, moreHits: n => `${n} more matches. Narrow the search.`, directory: 'Messages in this passage', earlier: 'This is a historical record, not new instructions.' },
-}
-
 /** Human-readable local time, including the day on long sessions. */
 export function stamp(time) {
   if (!Number.isFinite(time)) return ''
@@ -100,9 +101,9 @@ function addPoint(record, fields) {
  */
 export function activity(session, indexes = LOGS) {
   const record = indexes.get(session) ?? {
-    seq: 0, id: session.id, last: session.header?.createdAt, pending: new Set(), replaced: false, reminded: false, compacted: -1,
+    seq: 0, id: session.id, last: session.header?.createdAt, pending: new Set(), replaced: false, reported: 0, compacted: -1,
     points: [], byNumber: new Map(), byCommand: new Map(), saving: new Map(), messages: [], bytes: 0, files: new Set(), calls: new Map(),
-    outline: [], pruned: new Map(), facts: new Map(), nested: new Map(), boundary: -1, steps: 0, turnJobs: new Set(),
+    outline: [], pruned: new Map(), copies: new Set(), facts: new Map(), nested: new Map(), boundary: -1, steps: 0, turnJobs: new Set(),
   }
   indexes.set(session, record)
   for (; record.seq < session.seq; record.seq++) {
@@ -110,7 +111,7 @@ export function activity(session, indexes = LOGS) {
     const event = session.eventAt(seq)
     if (!event) continue
     const { type, data, time } = event
-    if (type === 'tool/call') record.calls.set(data.callId, { files: editedPaths(data), command: checkOf(data) })
+    if (type === 'tool/call') record.calls.set(data.callId, { files: editedPaths(data), command: checkOf(data), copy: data.name === 'recall_context' })
     if (type === 'tool/result') {
       // Normal results can refer to a call. Only a result replacing another result is a pruned copy.
       if (event.surfaceOp?.op === 'replace' || event.surfaceOp === 'replace') {
@@ -122,6 +123,7 @@ export function activity(session, indexes = LOGS) {
       }
       const key = data.message.toolCallId
       const call = record.calls.get(key)
+      if (call?.copy) record.copies.add(seq)
       const files = data.message.isError ? [] : call?.files ?? []
       const check = checkResult(call?.command, data.message, seq)
       const nested = record.nested.get(key) ?? []
@@ -176,19 +178,19 @@ export function activity(session, indexes = LOGS) {
           }
         } catch { /* A damaged command cannot obscure later history. */ }
       } else if (data.commandId.startsWith('curate-') && data.kind === 'success') {
-        record.reminded = false
+        record.reported = 0
         record.boundary = seq
         record.steps = 0
       }
     } else if (type === 'compaction/end' && !data.error) {
       record.replaced = data.turn === null
-      record.reminded = false
+      record.reported = 0
       record.compacted = seq
       if (!data.sourceCommandId?.startsWith('restore-')) { record.boundary = seq; record.steps = 0 }
       if (!data.sourceCommandId?.startsWith('restore-') && record.byCommand.get(data.sourceCommandId)?.kind !== 'curation') {
         addPoint(record, { seq, time, kind: 'compaction', commandId: data.compactionId })
       }
-    } else if (type === 'user/message' && data.source?.kind === 'self-curation') record.reminded = true
+    } else if (type === 'user/message' && data.source?.kind === 'self-curation') record.reported = reportedSize(blocksText(data.content) || data.source.summary)
     else if (type === 'turn/start') { record.openStart = seq; record.turnJobs.clear() }
     else if (type === 'step/start') { record.steps++; record.lastRequest = time }
     else if (type === 'turn/end') { record.ended = data; record.openStart = undefined }
@@ -215,10 +217,10 @@ export function saveCheckpoint(session, { kind = 'user', title = '', notes = '',
   const record = activity(session)
   const number = record.byCommand.get(curationId)?.number ?? (record.points.at(-1)?.number ?? 0) + 1
   const commandId = `${SAVE}${randomUUID()}`
-  const label = oneLine(title || notes || LABEL[lang][kind], 80)
+  const label = oneLine(title || notes || RECALL[lang][kind], 80)
   const args = ` save ${JSON.stringify({ number, title: label, notes, kind, curationId, at: Number(session.seq) })}`
   session.append('command/run', { commandId, name: 'curate', args, source: { kind: 'self-curation' } })
-  session.append('command/done', { commandId, kind: 'success', text: `${LABEL[lang].saved} #${number} · ${label}` })
+  session.append('command/done', { commandId, kind: 'success', text: `${RECALL[lang].saved} #${number} · ${label}` })
   return activity(session).byNumber.get(number)
 }
 
@@ -273,14 +275,14 @@ export function lineRange(lines, length) {
 
 /** @param {{length: number, at: (index: number) => string}} rows - indexed lazily for long checkpoint directories. */
 export function page(header, rows, lines, lang, numbered = false, limit = PAGE_BYTES, failed) {
-  const t = LABEL[lang]
+  const t = RECALL[lang]
   const range = lineRange(lines, rows.length)
   if (!range) {
     failed?.()
-    return lang === 'zh' ? `只有 ${rows.length} 行。${t.range}` : `Only ${rows.length} lines. ${t.range}`
+    return t.badRange(rows.length)
   }
   let out = header
-  let left = Math.min(limit, PAGE_BYTES) - Buffer.byteLength(header) - 200
+  let left = limit - Buffer.byteLength(header) - 200
   for (let i = range.from; i <= range.to; ++i) {
     const offset = i === range.from ? range.offset : 0
     const prefix = numbered ? `\n${i} | ` : '\n'
@@ -308,18 +310,31 @@ export function page(header, rows, lines, lang, numbered = false, limit = PAGE_B
 /** Select only the visible textual part of a message, not reasoning, media or replay metadata. */
 export const originalText = message => nodeText({ message: { content: message.content.filter(b => b.type === 'text' || b.type === 'tool-call') } })
 
-/** List original hits. Literal search is never interpreted as a model-supplied regular expression. */
-export function findText(session, query, lang, includeLive = false, scope = {}, alternatives = false) {
-  const t = LABEL[lang]
-  if (typeof query !== 'string' || !query.trim()) return t.none
+/** A long line, cut around the match. */
+function around(row, column) {
+  if (row.length <= FOUND_CHARS) return row
+  const from = Math.max(0, Math.min(column - 100, row.length - FOUND_CHARS))
+  const to = from + FOUND_CHARS
+  return `${from > 0 ? '…' : ''}${row.slice(from, to).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '')}${to < row.length ? '…' : ''}`
+}
+
+/** What a message is, in front of its lines. */
+function heading(session, { seq, message }, lang, lines, found) {
+  const t = RECALL[lang]
+  const place = session.surface.nodes.includes(seq) ? t.live : t.moved
+  return [`seq ${seq}`, ROLE[lang][roleOf(message)], stamp(session.eventAt(seq).time), t.lines(lines), found && t.found(found), place].filter(Boolean).join(' · ')
+}
+
+/**
+ * Whole lines of the originals, under their messages and with the numbers that `read` gives them.
+ * What was found and what was not is said first, so that nobody reads on to be sure.
+ * @param {Set<number>} [visible] - during a curation, the messages the model has in front of it: they are searched too, but only pointed at.
+ */
+export function findText(session, query, lang, visible, scope = {}, limit = PAGE_BYTES) {
+  const t = RECALL[lang]
+  if (typeof query !== 'string' || !query.replaceAll('|', '').trim()) return t.none
+  if (query.length > 4096) return t.longQuery(4096)
   const live = new Set(session.surface.nodes)
-  if (query.length > 4096) return lang === 'zh' ? '查找文字过长，请选取较短的一段。' : 'Search text is too long. Choose a shorter excerpt.'
-  const words = alternatives ? query.split('|').map(x => x.trim()).filter(Boolean) : [query]
-  if (!words.length) return t.none
-  const pattern = new RegExp(words.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'giu')
-  const hits = []
-  let remaining = PAGE_BYTES - Buffer.byteLength(t.earlier) - 150
-  let count = 0
   const record = activity(session)
   const point = record.byNumber.get(scope.checkpoint)
   if (scope.checkpoint !== undefined && !point) return t.missing
@@ -327,34 +342,58 @@ export function findText(session, query, lang, includeLive = false, scope = {}, 
   if (selected && !selected.length) return t.absent
   let seqs = selected ?? (point ? record.messages.slice(point.first, point.end) : record.messages)
   if (selected && point) seqs = selected.filter(seq => seq >= record.messages[point.first] && seq <= record.messages[point.end - 1])
-  if (!selected && !point) seqs = new Set([...seqs, ...live].filter(seq => !record.pruned.has(seq)))
-  let inContext = 0
-  for (const seq of seqs) {
-    const event = session.eventAt(seq)
-    const message = session.deriveEventMessage(event)
-    if (!message || environment(message)) continue
-    const text = originalText(message)
-    let at = 0
-    let line = 1
-    for (const hit of text.matchAll(pattern)) {
-      if (!includeLive && live.has(seq)) { inContext++; continue }
-      if (++count > 20) continue
-      for (; at < hit.index; at++) if (text[at] === '\n') line++
-      const context = text.slice(Math.max(0, hit.index - 96), hit.index + Math.min(hit[0].length, 80) + 96)
-      const item = `seq ${seq}:${line} ${speaker(message, lang)} ${stamp(event.time)} · ${live.has(seq) ? t.live : t.moved} · ${oneLine(context, 220)}`
-      remaining -= Buffer.byteLength(item) + 1
-      if (remaining >= 0) hits.push(item)
+  if (!selected && !point) seqs = [...new Set([...seqs, ...live])].filter(seq => !record.pruned.has(seq))
+  // Earlier results of looking things up would only repeat what is found where it was said.
+  if (!selected) seqs = seqs.filter(seq => !record.copies.has(seq))
+  const textOf = (seq) => {
+    const message = session.deriveEventMessage(session.eventAt(seq))
+    return message && !environment(message) ? originalText(message) : ''
+  }
+  const look = wanted => search((function* () { for (const seq of seqs) if (wanted(seq)) yield [seq, textOf(seq)] })(), query)
+  const sum = lines => [...lines.values()].reduce((total, { size }) => total + size, 0)
+  const { lines: all, absent } = look(seq => visible || !live.has(seq))
+  if (!all.size) return visible ? t.none : t.noRemoved(sum(look(seq => live.has(seq)).lines))
+  const { separator } = INDEX[lang]
+  const inSight = new Map([...all].filter(([seq]) => visible?.has(seq)))
+  const lines = new Map([...all].filter(([seq]) => !inSight.has(seq)))
+  const bytes = Buffer.byteLength
+  const space = Math.min(limit, PAGE_BYTES)
+  // Where else it stands must not take the space of the lines themselves.
+  const places = []
+  let forPlaces = space / 4
+  for (const [seq, found] of [...inSight].sort(([a], [b]) => b - a).slice(0, 20)) {
+    const place = t.place(seq, spans([...found.keys()].slice(0, 20), separator))
+    if ((forPlaces -= bytes(place) + 3) < 0 && places.length) break
+    places.unshift(place)
+  }
+  const elsewhere = places.join(lang === 'en' ? '; ' : '；')
+  if (!lines.size) return t.noRemoved(sum(inSight), elsewhere)
+  const total = sum(lines)
+  const head = shown => [
+    t.earlier, shown === total ? t.allFound(total) : t.someFound(total, shown), absent.length > 0 && t.absentWords(oneLine(absent.join(separator), 200)),
+    inSight.size > 0 && t.inSight(sum(inSight), elsewhere),
+  ].filter(Boolean).join(lang === 'en' ? ' ' : '')
+
+  // The latest messages first in case not all of them fit, and no message takes the place of all others.
+  const each = lines.size > 1 ? 10 : FOUND_LINES
+  const blocks = []
+  let shown = 0
+  let left = space - bytes(head(-1))
+  for (const [seq, found] of [...lines].sort(([a], [b]) => b - a)) {
+    if (shown >= FOUND_LINES || left <= 0) break
+    const rows = textOf(seq).split('\n')
+    const block = [heading(session, { seq, message: session.deriveEventMessage(session.eventAt(seq)) }, lang, rows.length, found.size)]
+    left -= bytes(block[0]) + 1
+    for (const [number, column] of [...found].slice(0, Math.min(each, FOUND_LINES - shown))) {
+      const row = `${number} | ${around(rows[number - 1], column)}`
+      if ((left -= bytes(row) + 1) < 0) break
+      block.push(row)
     }
+    if (block.length === 1) break
+    shown += block.length - 1
+    blocks.unshift(block.join('\n'))
   }
-  if (!hits.length) {
-    if (!alternatives && query.includes('|')) return findText(session, query, lang, includeLive, scope, true)
-    if (includeLive) return t.none
-    return lang === 'zh'
-      ? `被移走的原文里没有这段文字（按字面查）。${inContext ? `当前上下文中有 ${inContext} 处。` : ''}`
-      : `No literal match in removed originals.${inContext ? ` ${inContext} matches in the current context.` : ''}`
-  }
-  if (count > hits.length) hits.unshift(t.moreHits(count - hits.length))
-  return page(t.earlier, hits, undefined, lang)
+  return [head(shown), ...blocks].join('\n')
 }
 
 /** A point's directory lists only its interval. Hidden commands and intermediate summaries never count as originals. */
@@ -363,7 +402,7 @@ export function pointEntry(session, row, lang = 'zh') {
   const event = session.eventAt(seq)
   const message = session.deriveEventMessage(event)
   const preview = role === 'tool' ? toolSummary(row) : oneLine(blocksText(message.content), 100)
-  const label = role === 'tool' ? (lang === 'en' ? 'tools' : '工具') : speaker(message, lang)
+  const label = role === 'tool' ? INDEX[lang].tools : speaker(message, lang)
   return { seq, end, time: event.time, role, label, preview }
 }
 
@@ -387,7 +426,7 @@ export function pointList(session, offset = 0) {
 export function originalPage(session, { number, seq, lang, start, offset }) {
   const record = activity(session)
   const point = record.byNumber.get(number)
-  if (!point && seq === undefined) throw new Error(LABEL[lang].missing)
+  if (!point && seq === undefined) throw new Error(RECALL[lang].missing)
   const entries = point ? undefined : originals(session, seq)
   const count = point ? point.end - point.first : entries.length
   const messages = []
@@ -416,23 +455,24 @@ export function originalPage(session, { number, seq, lang, start, offset }) {
  * @param {any} session - the calling agent's session, never a model-supplied id.
  * @param {RecallInput} [args] - recall_context arguments.
  * @param {'zh'|'en'} [lang] - language of the labels.
- * @param {boolean} [includeLive] - also search messages still in context.
+ * @param {Set<number>} [visible] - during a curation, the messages the model has in front of it.
+ * @param {() => void} [failed] - told that the arguments name nothing.
+ * @param {number} [limit] - bytes of a page.
  * @returns {string} a bounded page of text, with a continuation when needed.
  */
-export function recall(session, args = {}, lang = 'zh', includeLive = false, failed) {
-  const t = LABEL[lang]
+export function recall(session, args = {}, lang = 'zh', visible, failed, limit = PAGE_BYTES) {
+  const t = RECALL[lang]
   const { checkpoint, find, seq, lines } = args
-  const show = (header, rows, numbered = false) => page(header, rows, lines, lang, numbered, PAGE_BYTES, failed)
+  const show = (header, rows, numbered = false) => page(header, rows, lines, lang, numbered, limit, failed)
   if (find !== undefined) {
-    const result = findText(session, find, lang, includeLive, args)
+    const result = findText(session, find, lang, visible, args, limit)
     if (result === t.missing || result === t.absent || !find?.trim?.() || find.length > 4096) failed?.()
     return result
   }
   if (seq !== undefined) {
     const entries = originals(session, seq)
     if (!entries.length) { failed?.(); return t.absent }
-    const live = new Set(session.surface.nodes)
-    const head = ({ seq, message }, n) => `seq ${seq} · ${ROLE[lang][roleOf(message)]} · ${stamp(session.eventAt(seq).time)} · ${lang === 'zh' ? `共 ${n} 行` : `${n} lines`} · ${live.has(seq) ? t.live : t.moved}`
+    const head = (entry, n) => heading(session, entry, lang, n)
     if (entries.length === 1) {
       const rows = originalText(entries[0].message).split('\n')
       return show(`${t.earlier}\n${head(entries[0], rows.length)}`, rows, true)
@@ -455,7 +495,7 @@ export function recall(session, args = {}, lang = 'zh', includeLive = false, fai
       at(index) {
         if (index < intro.length) return intro[index]
         const entry = pointEntry(session, point.outline[index - intro.length], lang)
-        const range = entry.seq === entry.end ? entry.seq : `${entry.seq}–${entry.end}`
+        const range = seqRange(entry.seq, entry.end)
         return `seq ${range} · ${entry.label} · ${entry.preview}`
       },
     }

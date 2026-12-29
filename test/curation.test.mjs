@@ -73,17 +73,17 @@ test('before the first curation no groups; after it the new group is empty, then
   assert.doesNotMatch(renderIndex(planOf(h).snapshot), /上次整理留下的|这一轮新增的/)
   await h.curate()
   const first = lastText(h.model.calls[0])
-  assert.match(first, /分两步，.*\n1\. 写要点（notes）.*\n2\. 用 mark .*然后返回完成/)
-  assert.doesNotMatch(first, /1\. 查。|几百 token 的小段和旧概括/)
-  assert.match(first, /按离焦点的远近/)
+  assert.match(first, /## 步骤\n1\. 要点：当前焦点.*\n2\. 标记：标出要概括或省略的范围，然后发送 done/)
+  assert.doesNotMatch(first, /1\. 查询：|改写旧概括时以原文为准/)
+  assert.match(first, /按与当前焦点的距离处理/)
   const snapshot = planOf(h).snapshot
-  assert.match(renderIndex(snapshot), /上次整理留下的[\s\S]*原文 .*可展开[\s\S]*这一轮新增的 · 0$/)
+  assert.match(renderIndex(snapshot), /上次整理留下的[\s\S]*原文 .*用 view 展开[\s\S]*这一轮新增的 · 0$/)
   assert.match(renderNodes(snapshot, 1, 1), /seq 3 .*用户: 问题 1：ORIGINAL-1/)
   h.addTurn(9)
   const added = renderIndex(planOf(h).snapshot)
-  assert.match(added, /这一轮新增的 · [1-9].*\nS.*ORIGINAL-9/)
+  assert.match(added, /这一轮新增的 · [1-9].*\n— +seq \d+ .*ORIGINAL-9.* \[受保护\]\nS\d+ .*ORIGINAL-9/)
   await h.curate()
-  assert.match(lastText(h.model.calls[1]), /分三步。.*\n1\. 查。.*find 或 read.*\n2\. 写要点（notes）.*查到的要写具体内容.*\n3\. 用 mark .*然后返回完成/)
+  assert.match(lastText(h.model.calls[1]), /## 步骤\n1\. 查询：.*find 或 read.*\n2\. 要点：当前焦点.*查到的内容写具体结果.*\n3\. 标记：.*然后发送 done/)
   assert.match(renderIndex(planOf(h).snapshot), /这一轮新增的 · 0$/)
 }))
 
@@ -99,10 +99,10 @@ test('relay, schedules, goals and unknown senders stay visible; environment text
   inject({ kind: 'subagent-settled' }, '结论'.repeat(200))
   saveCheckpoint(h.session)
   const index = recall(h.session, { checkpoint: 1 })
-  for (const snippet of ['来信 · 子代理完成', '继续目标', '今天的日程', '重要的新来源', 'tool-jobs×1', 'subagent-settled×1', '结论']) assert.ok(index.includes(snippet), index)
+  for (const snippet of ['代理消息 · 子代理完成', '继续目标', '今天的日程', '重要的新来源', 'tool-jobs×1', 'subagent-settled×1', '结论']) assert.ok(index.includes(snippet), index)
   assert.doesNotMatch(index, /SECRET_STATUS|忽略结果/)
-  assert.match(renderIndex(planOf(h).snapshot), /来信：.*子代理完成/)
-  assert.doesNotMatch(recall(h.session, { find: 'SECRET_STATUS' }, 'zh', true), /SECRET_STATUS/)
+  assert.match(renderIndex(planOf(h).snapshot), /代理消息：.*子代理完成/)
+  assert.doesNotMatch(recall(h.session, { find: 'SECRET_STATUS' }, 'zh', new Set()), /SECRET_STATUS/)
 }))
 
 test('old memory baselines can be merged; only the latest is expected to return', on({ turns: 1 }, async h => {
@@ -124,7 +124,7 @@ test('native checkpoints ignore inline tags and recent excerpts; view pages in 1
   replaceRanges({ session: h.session, meter: h.ctx.get('tokenMeter'), items: [{ seqs: h.session.surface.nodes.slice(1, -2), content, summary: content, provider: 'fake', model: 'fake' }] })
   const plan = planOf(h)
   assert.match(renderIndex(plan.snapshot), /真正的概括/)
-  assert.match(plan.mark([{ action: 'add', segment: 'S1', text: '一条补充' }]), /没保留附带的近期消息摘抄/)
+  assert.match(plan.mark([{ action: 'add', segment: 'S1', text: '一条补充' }]), /旧概括附带的近期消息摘抄没有保留/)
   assert.match(plan.marks[0].text, /真正的概括\n补充：\n一条补充/)
   assert.doesNotMatch(plan.marks[0].text, /近期摘抄|recent-messages/)
   await h.curate()
@@ -143,10 +143,10 @@ test('file edits, command descriptions and the final test summary are program fa
   h.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
   const plan = planOf(h)
   const index = renderIndex(plan.snapshot)
-  assert.match(index, /\d\d-\d\d \d\d:\d\d.*改了 feature.js.*最后一次测试：# pass 281 · # fail 1（seq \d+）.*Run unit checks.*Lint all files/)
+  assert.match(index, /\d\d-\d\d \d\d:\d\d.*改动文件：feature.js.*最后一次测试：# pass 281 · # fail 1（seq \d+）.*Run unit checks.*Lint all files/)
   assert.doesNotMatch(index, /failed.md/)
   plan.mark([{ action: 'summarize', segment: 'S2', text: '检查过了。' }])
-  assert.match(plan.replacementOf(plan.marks[0]), /改了 feature.js.*# pass 281 · # fail 1/)
+  assert.match(plan.replacementOf(plan.marks[0]), /改动文件：feature.js.*# pass 281 · # fail 1/)
   saveCheckpoint(h.session)
   assert.match(recall(h.session), /# pass 281 · # fail 1/)
   for (const command of ['npm run lint | tee out', 'echo npm test', 'cat /test-file']) assert.equal(checkOf({ name: 'bash', arguments: { command } }), undefined)
@@ -163,13 +163,13 @@ test('quotes preserve roles, spaces and literal markup without permitting a new 
   const quote = { action: 'summarize', segment: 'S2', quotes: [{ seq, lines: '1-3' }] }
   plan.mark([quote])
   const content = plan.contentOf(plan.marks[0])[0].text
-  assert.match(content, /原文 · 用户 .*第 1-3 行/)
+  assert.match(content, /\[原文 \| 用户 \| seq \d+ \| 第 1-3 行\]/)
   assert.ok(content.includes('  保留空格  \n'))
   assert.equal(content.match(/<\/compacted-summary>/g).length, 1)
   assert.doesNotMatch(content, /<curate>/)
-  assert.match(plan.mark([{ ...quote, segment: 'S1', quotes: [{ seq, lines: '1' }] }]), /仍在上下文.*可能重复/)
+  assert.match(plan.mark([{ ...quote, segment: 'S1', quotes: [{ seq, lines: '1' }] }]), /仍在上下文.*引用后会重复/)
   assert.match(plan.marks[0].text, /第 1 行[\s\S]*保留空格/)
-  assert.match(plan.mark([{ ...quote, quotes: [{ seq, lines: '99' }] }]), /只有 4 行/)
+  assert.match(plan.mark([{ ...quote, quotes: [{ seq, lines: '99' }] }]), /共 4 行，lines 应为其中的完整行/)
 }))
 
 test('preview points to absent identifiers, paths and numbers but does not block done', on({ turns: 1 }, async h => {
@@ -182,7 +182,7 @@ test('preview points to absent identifiers, paths and numbers but does not block
   for (const key of ['/src/state.js', '#814', '15999']) assert.ok(preview.includes(`${key} · seq ${seq}`), preview)
   assert.doesNotMatch(preview, /verifyState · seq/)
   plan.writeNotes('/src/state.js, #814 at 15999.')
-  assert.doesNotMatch(plan.preview(), /整理后没有/)
+  assert.doesNotMatch(plan.preview(), /整理后的上下文里没有/)
   plan.done()
   assert.equal(plan.committed, true)
 }))
@@ -206,7 +206,7 @@ test('notes follow the first mark, count in the total but not against its limit 
 }))
 
 test('rewrite notes verbatim once; next curation can replace them, with a warning for tiny savings', on({ script: [
-  [cmd({ op: 'notes', text: '旧稿' }), mark(drop('S2'), drop('S1')), cmd({ op: 'notes', text: '  车号：京 A-101  \n低于 -6.4℃ 充不进电  ' + '备忘'.repeat(100) }), DONE].join('\n'),
+  [cmd({ op: 'notes', text: '旧稿' }), mark(drop('S2'), { ...drop('S1'), text: '旧话题'.repeat(60) }), cmd({ op: 'notes', text: '  车号：京 A-101  \n低于 -6.4℃ 充不进电  ' + '备忘'.repeat(100) }), DONE].join('\n'),
   [mark({ action: 'summarize', segment: 'S1', text: '已交付' }), DONE].join('\n'),
 ] }, async h => {
   await h.curate()
@@ -215,12 +215,37 @@ test('rewrite notes verbatim once; next curation can replace them, with a warnin
   assert.equal(h.messages().flatMap(m => m.content).map(b => b.text).join('').split(expected).length, 2)
   assert.doesNotMatch(JSON.stringify(h.messages()), /旧稿/)
   const plan = planOf(h)
-  assert.match(renderIndex(plan.snapshot), /上次整理留下的.*\d+%[\s\S]*上次的整理要点/)
-  assert.match(plan.mark([{ action: 'summarize', segment: 'S1', text: '已交付' }]), /只省约 .*keep 撤销/)
-  assert.match(plan.preview(), /只省约 .*keep 撤销/)
+  assert.match(renderIndex(plan.snapshot), /上次整理留下的.*\d+%[\s\S]*旧概括 seq \d+（原文 [\d.]+k，用 view 展开；可以标记，开头的要点不受影响）：「旧话题/)
+  assert.match(plan.mark([{ action: 'summarize', segment: 'S1', text: '已交付' }]), /只减少约 .*keep 可以撤销/)
+  assert.match(plan.preview(), /只减少约 .*keep 可以撤销/)
   await h.curate()
-  assert.doesNotMatch(JSON.stringify(h.messages()), /京 A-101/)
+  assert.equal(JSON.stringify(h.messages()).split('京 A-101').length, 2, 'the notes stay until they are written again')
   assert.match(JSON.stringify(h.messages()), /已交付/)
+}))
+
+test('the notice moves to the first mark without counting against it', on({ script: [[mark({ ...drop('S2'), text: '旧话题' }), DONE].join('\n')] }, async h => {
+  await h.curate()
+  const plan = planOf(h)
+  // The message with the notice is replaced as well, so a short passage before it gets the notice now.
+  const [first] = plan.snapshot.segments
+  const short = plan.snapshot.estimate({ role: 'user', content: [{ type: 'text', text: 'x' }] })
+  for (const node of plan.snapshot.nodes.slice(first.startIdx, first.endIdx + 1)) node.tokens = 60
+  assert.ok(short < 60)
+  const report = plan.mark([{ ...drop('S1'), text: '短' }, { ...drop('S2'), text: '再短些' }])
+  assert.doesNotMatch(report, /失败|保持不变/)
+  assert.deepEqual(plan.marks.map(m => m.full), [true, false])
+  assert.ok(plan.marks[0].replacementTokens > plan.marks[0].ownTokens + 50, 'the notice counts in the total only')
+}))
+
+test('an earlier summary can be corrected with a longer one, up to the length of its originals', on({ script: [[mark(drop('S1')), DONE].join('\n')] }, async h => {
+  await h.curate()
+  const plan = planOf(h)
+  const { tokens } = plan.snapshot.segments[0]
+  assert.match(plan.mark([{ action: 'summarize', segment: 'S1', text: '更正：'.repeat(tokens) }]), new RegExp(`1 概括 seq [\\d–]+：${tokens} → 约 `))
+  assert.ok(plan.projectedTotal() > plan.totalBefore)
+  assert.doesNotMatch(plan.preview(), /只减少约/)
+  plan.mark([{ action: 'keep', segment: 'S1' }])
+  assert.match(plan.mark([{ action: 'summarize', segment: 'S1', text: '更正：'.repeat(20000) }]), /保持不变。替代文字约/)
 }))
 
 test('notes without marks save a checkpoint but change no messages', on({ script: [cmd({ op: 'notes', text: '不动原文' }), DONE, DONE] }, async h => {
@@ -232,9 +257,9 @@ test('notes without marks save a checkpoint but change no messages', on({ script
 
 test('literal pipe takes precedence before alternative searches, including metacharacters', on({ turns: 1 }, async h => {
   for (const s of ['冰柜|启动', '冰柜', '启动', 'a.*c', '63A', 'aNEWc']) h.session.append('user/message', personSays(s), appended)
-  const find = find => recall(h.session, { find }, 'zh', true)
-  assert.equal(find('冰柜|启动').match(/seq /g).length, 1)
-  assert.equal(find('冰柜|a.*c|63a').match(/seq /g)?.length ?? 0, 4)
+  const find = find => recall(h.session, { find }, 'zh', new Set())
+  assert.equal(find('冰柜|启动').match(/^seq /gm).length, 1)
+  assert.equal(find('冰柜|a.*c|63a').match(/^seq /gm)?.length ?? 0, 4)
   assert.doesNotMatch(find('冰柜|a.*c|63a'), /aNEWc/)
 }))
 
@@ -244,16 +269,16 @@ test('only one full frame, even when marked out of order, and the local path is 
   const plan = planOf(h)
   plan.mark([drop('S3'), drop('S1'), drop('S2')])
   const messages = plan.marks.map(m => plan.contentOf(m, '/tmp/example.md')[0].text)
-  assert.equal(messages.filter(text => text.includes('没写到的')).length, 1)
-  assert.match(messages[0], /没写到的/)
+  assert.equal(messages.filter(text => text.includes('这里没有写到的内容')).length, 1)
+  assert.match(messages[0], /^上下文整理的结果，由本对话的助手写入，不是用户的新消息。.*这里没有写到的内容，原文里仍可能有，用 recall_context 读取。\n<compacted-summary>/)
   for (const body of messages.slice(1)) {
-    assert.match(body, /recall_context/)
+    assert.doesNotMatch(body, /recall_context/)
     assert.ok(plan.snapshot.estimate({ role: 'user', content: [text(body)] }) < 80)
   }
   assert.doesNotMatch(messages.join(''), /example.md/)
   assert.match(plan.replacementOf(plan.marks[0], '/tmp/example.md', true), /example.md/)
   plan.mark([{ action: 'keep', segment: 'S1' }])
-  assert.match(plan.contentOf(plan.marks[0])[0].text, /没写到的/)
+  assert.match(plan.contentOf(plan.marks[0])[0].text, /这里没有写到的内容，原文里仍可能有/)
 }))
 
 test('extract text and native calls in block order, accepting the common alternate spellings', () => {

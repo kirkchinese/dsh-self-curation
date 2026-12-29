@@ -39,8 +39,9 @@ import { COMMAND, SWITCH_ID, choiceAtSource, choiceOf, loggedChoice } from './sr
 import { inspectCoexistence } from './src/coexist.js'
 import { buildView } from './src/fold.js'
 import { activity, originalPage, pointList, recentPoints, saveCheckpoint } from './src/history.js'
-import { CLEAR_REQUEST, MIN_GAIN, ModelRequests } from './src/model-request.js'
+import { CLEAR_REQUEST, MIN_GAIN, ModelRequests, heldUntil } from './src/model-request.js'
 import { IdleCurations } from './src/idle.js'
+import { environment } from './src/outline.js'
 import { TOO_SMALL, compactionThreshold, resolvePolicy } from './src/policy.js'
 import { Prices } from './src/price.js'
 import { RecordStore, summarizeRecord } from './src/records.js'
@@ -48,6 +49,7 @@ import { CurationRemote, PACKAGE } from './src/remote.js'
 import { previewRestore, restoreMark, undoCuration } from './src/restore.js'
 import { SAFETY_TOKENS, addUsage, runRound } from './src/room.js'
 import { headerAfterSwitch, isRouted, routeName } from './src/route.js'
+import { earlierNotes, isRemark } from './src/notes.js'
 import { buildSnapshot, describeOrigin, turnStarts } from './src/snapshot.js'
 import { StorageKeeper } from './src/storage.js'
 import { blocksText, fmtTokens, looksCjk } from './src/text.js'
@@ -131,10 +133,6 @@ export function resolveDataDir(configured) {
   return join(home, 'data', 'self-curation')
 }
 
-/** The size a context must reach before it is curated again by itself. A wait ends early when the threshold comes down, with the setting or with a smaller window. */
-const heldUntil = ({ holdUntil, holdFor }, { threshold }) => (holdFor === null || threshold >= holdFor ? holdUntil : null)
-
-
 /** A time span for people. */
 function duration(ms, lang) {
   const seconds = Math.max(1, Math.round((ms ?? 0) / 1000))
@@ -147,9 +145,10 @@ function duration(ms, lang) {
 const RESULT_TEXT = {
   zh: {
     size: s => `${fmtTokens(s.before ?? 0)} → ${fmtTokens(s.after ?? 0)}`,
-    marks: s => [s.summarized > 0 ? `概括 ${s.summarized} 处` : '', s.dropped > 0 ? `省略 ${s.dropped} 处` : ''].filter(Boolean).join('，'),
+    marks: s => [s.summarized > 0 && `概括 ${s.summarized} 处`, s.dropped > 0 && `省略 ${s.dropped} 处`].filter(Boolean).join('，') || (s.notesChanged ? '更新要点' : ''),
     done: (size, marks, time) => `整理完成：${size}，${marks}，用时 ${time}。`,
     nothing: '这次没有需要整理的内容。',
+    notes: '要点已更新，其余没有改动。',
     stopped: (size, marks) => (marks === '' ? '已停止，没有改动。' : `已停止，已经整理好的部分保留：${size}，${marks}。`),
     cancelled: marks => (marks === '' ? '整理已取消，没有改动。' : `整理已取消。取消前已经整理好的部分保留：${marks}。`),
     unfinished: (size, marks, error) => `${marks === '' ? '这次没能整理' : `没有整理到位：${size}，${marks}`}${error ? `（${error}）` : ''}。对话可以继续；上下文再变长时会再试一次，接近上限时由 DSH 自带的压缩处理。`,
@@ -157,9 +156,10 @@ const RESULT_TEXT = {
   },
   en: {
     size: s => `${fmtTokens(s.before ?? 0)} → ${fmtTokens(s.after ?? 0)}`,
-    marks: s => [s.summarized > 0 ? `${s.summarized} summarized` : '', s.dropped > 0 ? `${s.dropped} omitted` : ''].filter(Boolean).join(', '),
+    marks: s => [s.summarized > 0 && `${s.summarized} summarized`, s.dropped > 0 && `${s.dropped} omitted`].filter(Boolean).join(', ') || (s.notesChanged ? 'notes renewed' : ''),
     done: (size, marks, time) => `Curated: ${size}, ${marks}, in ${time}.`,
     nothing: 'Nothing needed curating this time.',
+    notes: 'The notes were renewed; nothing else was changed.',
     stopped: (size, marks) => (marks === '' ? 'Stopped; nothing was changed.' : `Stopped. What was already curated is kept: ${size}, ${marks}.`),
     cancelled: marks => (marks === '' ? 'Curation cancelled; nothing was changed.' : `Curation cancelled. What was already curated is kept: ${marks}.`),
     unfinished: (size, marks, error) => `${marks === '' ? 'The context could not be curated this time' : `Curated only in part: ${size}, ${marks}`}${error ? ` (${error})` : ''}. The conversation can go on: it is tried again when the context has grown, and DSH's own compaction takes over near the limit.`,
@@ -179,7 +179,7 @@ export function describeResult(summary, lang) {
   const marks = t.marks(summary)
   switch (summary.outcome) {
     case 'done':
-      return { kind: 'success', text: marks === '' ? t.nothing : t.done(size, marks, duration(summary.durationMs, lang)) }
+      return { kind: 'success', text: summary.summarized + summary.dropped > 0 ? t.done(size, marks, duration(summary.durationMs, lang)) : summary.notesChanged ? t.notes : t.nothing }
     case 'nothing-curatable':
       return { kind: 'success', text: t.nothing }
     case 'stopped':
@@ -905,13 +905,15 @@ export class SelfCurationEngine {
     const work = (async () => {
       let record
       try {
-        const checkpoints = recentPoints(session).filter(p => p.number !== requestPoint)
+        // Notes of a request that only remark on the present ones, such as "unchanged", do not replace them. They are listed like any checkpoint.
+        const remark = !fixedNotes && isRemark(notes ?? '', earlierNotes(session)?.text)
+        const checkpoints = recentPoints(session).filter(p => remark || p.number !== requestPoint)
         // A request that came in while an automatic curation was starting keeps its place.
         await this.remember(sessionId, { ...(manual || notes !== undefined ? CLEAR_REQUEST : {}), running: { commandId, startedAt: new Date().toISOString() } })
         this.openRow(session, commandId, note)
         this.emitChange(sessionId)
         record = await this.runRoom(agent, {
-          header, next, policy, here, size, incoming, manual, note, notes, fixedNotes, checkpoints, room, signal: AbortSignal.any([signal, this.lifetime.signal]),
+          header, next, policy, here, size, incoming, manual, note, notes: remark ? undefined : notes, fixedNotes, checkpoints, room, signal: AbortSignal.any([signal, this.lifetime.signal]),
         })
         return record
       } finally {
@@ -1019,6 +1021,7 @@ export class SelfCurationEngine {
     const route = this.curationRoute(header)
     const { startedAt } = room.progress
     const incomingTokens = incoming.reduce((total, message) => total + size.estimate(message), 0)
+    const ahead = incoming.filter(message => !environment(message)).map(message => blocksText(message.content).trim()).filter(Boolean).join('\n\n')
     /** What DSH will put back into the context by itself, of what was cut. */
     let returning = 0
     /** @type {number} */
@@ -1051,6 +1054,7 @@ export class SelfCurationEngine {
       }
     }
     let continuation = null
+    /** The notes in the context: those of the last curation at first, then where this one put its own. */
     let priorNotes
     let fruitless = 0
     let stalled = 0
@@ -1079,6 +1083,7 @@ export class SelfCurationEngine {
           outcome = round > 1 ? 'done' : 'nothing-curatable'
           break
         }
+        if (round === 1) priorNotes = earlierNotes(session)
         const view = buildView({
           snapshot,
           size: own,
@@ -1090,7 +1095,7 @@ export class SelfCurationEngine {
         this.setProgress(sessionId, { round, step: 0, phase: 'curating', before: record.before })
         const result = await runRound({
           ctx: this.ctx, session, header, snapshot, view, policy: roundPolicy, config: curation,
-          route, self: routeName(route) === routeName(next.config), signal, stop: room.stop.signal, round, continuation, manual, note, notes: record.notes, fixedNotes, priorNotes, checkpoints,
+          route, self: routeName(route) === routeName(next.config), signal, stop: room.stop.signal, round, continuation, manual, note, ahead, notes: record.notes, fixedNotes, priorNotes, checkpoints,
           onNotes: text => { record.notes = text },
           archiveSample: curation.archive ? this.archive.samplePath(session) : null,
           onProgress: progress => this.setProgress(sessionId, { ...progress, marks: applied + progress.marks, phase: 'curating' }),
@@ -1099,7 +1104,7 @@ export class SelfCurationEngine {
         this.setProgress(sessionId, { phase: 'applying', marks: applied + result.plan.marks.length })
         const outcomes = await this.applyMarks(session, snapshot, result, { route, commandId: room.commandId, signal })
         const placed = outcomes.applied.find(m => m.notesChars) ?? (!priorNotes && outcomes.applied[0])
-        if (placed) priorNotes = { entry: placed, text: placed.notesChars ? record.notes : undefined }
+        if (placed) priorNotes = { entry: placed, text: placed.notesChars ? result.plan.notes : undefined, time: result.plan.notesTime, earlier: result.plan.notesKept, outdated: priorNotes?.outdated }
         addUsage(record.usage, result.usage)
         size = size.again()
         own = own.again()
@@ -1112,6 +1117,7 @@ export class SelfCurationEngine {
           after,
           window: result.window,
           initialRoom: result.initialRoom,
+          spaceUsed: result.spaceUsed,
           folded: view.foldedInfo,
           end: result.end,
           ...(result.error === undefined ? {} : { error: result.error }),
@@ -1185,8 +1191,8 @@ export class SelfCurationEngine {
   async applyMarks(session, snapshot, { plan, usage }, { route, commandId, signal }) {
     // A timeout, stalled round or room overflow cannot bypass a declined or unconfirmed increase.
     if (!plan.committed && plan.growth()) return { applied: [], failed: [] }
-    const update = plan.notesUpdate()
-    if (plan.marks.length === 0 && !update) return { applied: [], failed: [] }
+    const updates = plan.notesUpdates()
+    if (plan.marks.length === 0 && updates.length === 0) return { applied: [], failed: [] }
     const turns = turnStarts(session)
     const entries = []
     /** Archives nothing refers to in the end. */
@@ -1194,11 +1200,11 @@ export class SelfCurationEngine {
     for (const mark of plan.marks) {
       if (signal.aborted) break
       const nodes = snapshot.nodes.slice(mark.startIdx, mark.endIdx + 1)
-      const { text, action, spanLow, spanHigh, startSeq, endSeq, rangeTokens, returningTokens, replacementTokens } = mark
+      const { text, action, spanLow, spanHigh, startSeq, endSeq, rangeTokens, ownRange, returningTokens, replacementTokens, ownTokens } = mark
       entries.push({
         mark,
         nodes,
-        entry: { action, text, facts: mark.facts, notesChars: mark.notesBlock?.length, spanLow, spanHigh, startSeq, endSeq, rangeTokens, returningTokens, replacementTokens, archive: await this.saveOriginal(session, nodes, mark, snapshot.lang), origin: describeOrigin(session, nodes, turns) },
+        entry: { action, text, facts: mark.facts, notesChars: mark.notesBlock?.length, spanLow, spanHigh, startSeq, endSeq, rangeTokens, ownRange, returningTokens, replacementTokens, ownTokens, archive: await this.saveOriginal(session, nodes, mark, snapshot.lang), origin: describeOrigin(session, nodes, turns) },
       })
     }
     if (signal.aborted) {
@@ -1211,13 +1217,14 @@ export class SelfCurationEngine {
       summary: [{ type: 'text', text: plan.replacementOf(mark, entry.archive, true) }],
       ...route,
     }))
-    if (update) items.push({ ...update, ...route })
+    items.push(...updates.map(update => ({ ...update, ...route })))
     const outcomes = replaceRanges({ session, meter: this.ctx.tokenMeter, commandId, usage, items })
     const applied = []
     const failed = []
-    if (update) {
-      const outcome = outcomes.at(-1)
-      const { entry } = plan.priorNotes
+    /** Where the notes were changed in place. */
+    const notes = []
+    for (const [index, { entry, ...update }] of updates.entries()) {
+      const outcome = outcomes[entries.length + index]
       if (outcome.ok) {
         // This is still the same passage, not a new mark. Keep its original archive and undo cost.
         entry.initialSeq ??= entry.replacementSeq
@@ -1225,7 +1232,8 @@ export class SelfCurationEngine {
         entry.summarySeq = outcome.summarySeq
         entry.notesChars = update.notesChars
         entry.replacementTokens = update.replacementTokens
-        plan.priorNotes.text = plan.notes
+        if (entry === plan.priorNotes.entry) Object.assign(plan.priorNotes, { text: plan.notes, time: plan.notesTime, earlier: plan.notesKept })
+        notes.push({ replacementSeq: outcome.replacementSeq, summarySeq: outcome.summarySeq })
       } else {
         failed.push({ startSeq: update.seqs[0], endSeq: update.seqs[0], error: outcome.error })
         this.ctx.logger.warn(`self-curation: could not update notes in ${session.id}: ${outcome.error}`)
@@ -1246,7 +1254,7 @@ export class SelfCurationEngine {
     } catch (error) {
       this.ctx.logger.warn(`self-curation: could not flush the session: ${errorText(error)}`)
     }
-    return { applied, failed }
+    return { applied, failed, ...(notes.length ? { notesMoved: notes } : {}) }
   }
 
   /**
@@ -1332,7 +1340,9 @@ export class SelfCurationEngine {
       })
       out.holdUntil = heldUntil(this.requests.currentState(session, state), out.policy)
       if (next !== header) this.sizeUp(session, header)
-      out.tokens = this.sizeUp(session, next).totalTokens
+      const { totalTokens, estimated } = this.sizeUp(session, next)
+      out.tokens = totalTokens
+      if (estimated) out.estimated = next === header ? estimated : 'model'
       out.coexist = await inspectCoexistence({ ctx: this.ctx, agent, route: out.route, policy: out.policy, automatic })
     } catch (error) {
       out.policyError = errorText(error)

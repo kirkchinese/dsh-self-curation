@@ -62,8 +62,8 @@ test('a round that ends early applies its marks, and the next one is told to go 
   assert.equal(record.outcome, 'done')
   assert.deepEqual(record.rounds.map(round => [round.end, round.applied.length]), [['steps', 1], ['done', 1]])
   const second = lastText(host.model.calls[2])
-  assert.match(second, /【续 · 第 2 轮】整理还没有完成/)
-  assert.match(second, /已经应用/)
+  assert.match(second, /第 2 轮。上一轮因.*结束/)
+  assert.match(second, /\d+ 处标记已应用/)
 }))
 
 test('a range curated twice archives the original messages, not the earlier summary', on({
@@ -181,12 +181,12 @@ test('before a switch to a model with a smaller window, the model that holds the
   await host.step([], undefined, { provider: 'fake', model: 'smaller' })
   assert.equal(host.model.calls.length, 2)
   assert.deepEqual([host.model.calls[0].provider, host.model.calls[0].model], ['fake', 'fake'])
-  assert.match(lastText(host.model.calls[0]), /（窗口 1\.00M）。用户换了模型：整理完由 smaller（窗口 180\.0K）接着做/)
+  assert.match(lastText(host.model.calls[0]), /窗口 1M。[\s\S]*用户已切换模型：整理后由 smaller（窗口 180k）继续/)
   const record = await host.lastRecord()
   assert.equal(record.outcome, 'done')
   assert.equal(record.policy.window, 180_000)
   assert.ok(record.after < record.policy.threshold)
-  assert.match(checkpoints(host)[0].content[0].text, /^（这条消息是在整理上下文时写的/, 'it does not tell the new model that it wrote this')
+  assert.match(checkpoints(host)[0].content[0].text, /^上下文整理的结果，由负责整理的模型写入，不是用户的新消息。/, 'it does not tell the new model that it wrote this')
 }))
 
 test('it runs before DSH would compact by its own count, without forcing a cut', on({
@@ -218,7 +218,7 @@ test('DSH compaction is explained but never blocks done', async () => {
     host.session.append('user/message', personSays('x'.repeat(80_000)), { surfaceOp: 'append' })
     host.addTurn(8)
     await host.step()
-    assert.match(lastText(host.model.calls[0]), /DSH.*117\.0K/)
+    assert.match(lastText(host.model.calls[0]), /DSH.*117k/)
     assert.equal(host.model.calls.length, 1)
     const record = await host.lastRecord()
     assert.equal(record.outcome, 'done')
@@ -245,7 +245,7 @@ test('a model chosen for curating works in its own window', on({
 }, async (host) => {
   await host.curate()
   assert.equal(host.model.calls[0].model, 'smaller')
-  assert.match(lastText(host.model.calls[0]), /（窗口 180\.0K）/)
+  assert.match(lastText(host.model.calls[0]), /窗口 180k。/)
 }))
 
 // ---------------------------------------------------------------- called off, held back, or refused
@@ -509,8 +509,8 @@ test('what follows /curate is the person\'s request, quoted to the model in ever
   curation: { maxSteps: 2 },
 }, async (host) => {
   await host.curate(' 保留接口细节')
-  assert.match(lastText(host.model.calls[0]), /用户对这次整理的要求：「保留接口细节」/)
-  assert.match(lastText(host.model.calls[2]), /「保留接口细节」[\s\S]*【续 · 第 2 轮】/)
+  assert.match(lastText(host.model.calls[0]), /用户要求，优先于要点：「保留接口细节」/)
+  assert.match(lastText(host.model.calls[2]), /「保留接口细节」[\s\S]*第 2 轮。上一轮因/)
   assert.equal((await host.history())[0].note, '保留接口细节')
 }))
 
@@ -527,11 +527,11 @@ test('the first reply writes notes for later rounds and the record', on({
 test('manual curation can finish unchanged below or above the threshold', async () => {
   const below = await makeHost({ script: [DONE, DONE], idle: true, turns: 5 })
   assert.match((await below.curate()).text, /没有需要整理的内容/)
-  assert.match(lastText(below.model.calls[0]), /随时可以返回完成/)
+  assert.match(lastText(below.model.calls[0]), /结束整理，同一次回复中其他指令的结果不再返回；其中有指令失败时不生效/)
   await below.dispose()
   const above = await makeHost({ script: [DONE, DONE], idle: true })
   assert.match((await above.curate()).text, /没有需要整理的内容/)
-  assert.match(lastText(above.model.calls[0]), /用户请求现在整理上下文。/)
+  assert.match(lastText(above.model.calls[0]), /本次整理由用户发起。/)
   assert.equal(above.model.calls.length, 2)
   await above.dispose()
 })
@@ -656,7 +656,7 @@ test('a folded message can be read to the end without a gap, although no part ha
   idle: true, turns: 1, windows: { fake: 40_000 }, curation: { safetyMarginTokens: 0, maxSteps: 40 }, repeat: true,
   script: [options => {
     const next = /"op":"read","seq":14,"from":(\d+)/.exec(lastText(options))?.[1]
-    return next === undefined && lastText(options).includes('这是第') ? `${mark({ action: 'drop', from_seq: 12, to_seq: 14, text: '日志' })}\n${DONE}` : cmd({ op: 'read', seq: 14, from: Number(next ?? 0) })
+    return next === undefined && /seq 14，共 \d+ 字，第 \d+–\d+ 字/.test(lastText(options)) ? `${mark({ action: 'drop', from_seq: 12, to_seq: 14, text: '日志' })}\n${DONE}` : cmd({ op: 'read', seq: 14, from: Number(next ?? 0) })
   }],
 }, async (host) => {
   host.addTurn(2, { result: `${'x'.repeat(8000)}FIRSTKEY${'x'.repeat(12_000)}SECONDKEY${'x'.repeat(12_000)}THE END`, finish: false })
@@ -680,14 +680,14 @@ test('long tool-call arguments can be folded too', on({ idle: true, turns: 2, wi
   const call = host.model.calls[0].messages.flatMap(message => message.content).find(block => block.type === 'tool-call')
   const { file_path: path, text } = JSON.parse(call.arguments)
   assert.deepEqual([call.id, call.name, path], ['write-1', 'write', 'a.txt'])
-  assert.ok(text.length < 10_000 && /【已折叠】/.test(text))
+  assert.ok(text.length < 10_000 && /\[已折叠\]/.test(text))
 }))
 
 test('with archives off, the price and the rules say so', on({
   idle: true, turns: 2, filler: 'x'.repeat(190), curation: { archive: false, protectTailTokens: 100 }, script: [mark(drop('S1', 'S1', '')), DONE],
 }, async (host) => {
   await host.curate()
-  assert.match(lastText(host.model.calls[0]), /2\. 这次不存档/)
+  assert.match(lastText(host.model.calls[0]), /本次不存档，被标记内容的原文仍在会话记录中/)
   assert.equal((await host.lastRecord()).rounds[0].applied.length, 1)
 }))
 
@@ -703,7 +703,7 @@ test('a command that is no object does not swallow the ones after it', on({ idle
 
 test('without extra tail the latest question stays but the last answer can be curated', on({ idle: true, turns: 2, curation: { protectTailTokens: 0 }, script: [mark(drop('S2', 'S2', 'answered')), DONE] }, async (host) => {
   await host.curate()
-  assert.match(lastText(host.model.calls[0]), /受保护：系统提示；seq \d+/)
+  assert.match(lastText(host.model.calls[0]), /标有 \[受保护\] 的消息（[^）]+）不能标记[^]*\n— +seq \d+ .* \[受保护\]/)
   assert.match(JSON.stringify(host.messages()), /问题 2：ORIGINAL-2/)
   assert.doesNotMatch(JSON.stringify(host.messages()), /回答 2：ORIGINAL-2/)
 }))

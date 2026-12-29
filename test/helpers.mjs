@@ -82,7 +82,7 @@ export function makeMeter() {
 
 /**
  * A scripted model. Each script entry is one answer: a reply string (it may
- * contain <curate> commands), `{ tool: name }` for a native tool call,
+ * contain <curate> commands), `{ tool: name, input }` for a native tool call,
  * 'overflow', an Error to fail the request with, 'hang' to wait until the
  * request is aborted, or a function that receives the request options and
  * returns one of these. The last entry repeats when `repeat` is set.
@@ -109,7 +109,7 @@ export function fakeModel(script, { repeat = false } = {}) {
       const prompt = options.messages.reduce((total, message) => total + estimate(message), 0) + 300
       if (typeof action === 'object' && action.tool !== undefined) {
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
-        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: `call-${index + 1}`, name: action.tool, arguments: '{}' } }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: `call-${index + 1}`, name: action.tool, arguments: JSON.stringify(action.input ?? {}) } }
       } else {
         yield { type: 'block-start', index: 0, blockType: 'text' }
         yield { type: 'text-delta', index: 0, text: action }

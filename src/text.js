@@ -17,6 +17,12 @@ export function clip(text, max) {
   return `${head.slice(0, Math.max(0, max - 1)).join('')}…`
 }
 
+/** Escape only delimiters that would break the enclosing message or become commands of a curation. */
+export const safeBody = text => text.replace(/<(?=\/?(?:curate|compacted-summary|recent-messages)\b)/gi, '&lt;')
+
+/** The first `limit` characters of a text, none of them split. @param {string} text @param {number} limit */
+export const firstChars = (text, limit) => Array.from(text.slice(0, limit * 2)).slice(0, limit).join('')
+
 /**
  * Collapse whitespace and clip to one display line.
  * @param {string} text - any string.
@@ -135,3 +141,14 @@ export function looksCjk(text) {
   const latin = (sample.match(/[A-Za-z]/g) ?? []).length
   return cjk >= 8 || (cjk > 0 && cjk * 3 >= latin)
 }
+
+/** Line numbers for reading: `3-5, 9`. @param {number[]} lines - in ascending order. @param {string} comma */
+export const spans = (lines, comma) => lines.reduce((out, n) => {
+  const last = out.at(-1)
+  if (last?.[1] === n - 1) last[1] = n
+  else out.push([n, n])
+  return out
+}, []).map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(comma)
+
+/** Message numbers for reading: one number, or the first and the last. @param {number} low @param {number} high */
+export const seqRange = (low, high) => (low === high ? `${low}` : `${low}–${high}`)
