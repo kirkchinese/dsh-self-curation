@@ -68,6 +68,7 @@ export const NOTE_LIMIT = 2000
 export const CurationConfig = z.object({
   conversations: z.union(['all', 'chosen', 'none']).default('all').description('Which conversations are curated without being asked: all of them, only those turned on in their panel or with /curate on, or none, which turns the plugin off. What was chosen for a conversation comes first.'),
   roomRatio: z.number().min(0.1).max(0.6).default(0.35).description('Share of the context window kept free for the curation room. 0.35 of a 1M window is about 367K, so curation starts near 682K.'),
+  roomLimitTokens: natural().default(0).description('Most tokens to keep free for the curation room, however large the window; 0 sets no limit.'),
   thresholdTokens: natural().default(0).description('Absolute curation threshold in tokens; 0 derives it from roomRatio. Always capped at the trigger of DSH\'s own compaction.'),
   modelRequests: z.boolean().default(true).description('Let the model request curation in conversations with automatic curation on.'),
   idleCuration: z.boolean().default(false).description('Curate once during a long idle period after a completed turn.'),
@@ -1084,13 +1085,15 @@ export class SelfCurationEngine {
           break
         }
         if (round === 1) priorNotes = earlierNotes(session)
+        const planned = roomWindow - policy.threshold
         const view = buildView({
           snapshot,
           size: own,
           window: roomWindow,
           extraTokens: INSTRUCTION_TOKENS + curation.maxOutputTokens + SAFETY_TOKENS,
-          minRoomTokens: Math.round(roomWindow * curation.minRoomRatio),
-          wantRoomTokens: Math.max(0, roomWindow - policy.threshold),
+          // Less space on purpose is no reason to fold: a folded message has to be looked up again.
+          minRoomTokens: Math.round(Math.min(roomWindow * curation.minRoomRatio, planned > 0 ? planned / 3 : Infinity)),
+          wantRoomTokens: Math.max(0, planned),
         })
         this.setProgress(sessionId, { round, step: 0, phase: 'curating', before: record.before })
         const result = await runRound({
@@ -1117,6 +1120,7 @@ export class SelfCurationEngine {
           after,
           window: result.window,
           initialRoom: result.initialRoom,
+          instructionTokens: result.instructionTokens,
           spaceUsed: result.spaceUsed,
           folded: view.foldedInfo,
           end: result.end,

@@ -14,7 +14,7 @@ Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1). In Plugins → Add plu
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.5`.
+To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.6`.
 
 The first installation needs no restart. Refresh the page, and Curate appears next to the message box. To upgrade, run the command again, restart DSH, then refresh. After an upgrade, the first request of an existing conversation may reread all of it, particularly on Claude.
 
@@ -42,7 +42,7 @@ To opt in conversation by conversation instead, set Curate automatically to Only
 It can judge wrong, but the originals are still in the session log. With `recall_context` the model can list checkpoints, search text and read original lines, and it can put details back during the next curation. You can also read and restore originals in the panel.
 
 **What does it cost, and how long does it take?**
-The model reads the context while curating. It can use the cache when the model and the start of the request are unchanged and the cache is still alive. Because a curation changes earlier messages, the next request rereads what remains. In our tests a curation took 10 to 30 seconds on average, depending on the test; the one that looked up originals took 74. Real conversations take longer: the author's own five curations, at 570K to 650K tokens each, took one to five minutes with Claude Opus 5.6 and GPT-6.3.
+The model reads the context while curating. It can use the cache when the model and the start of the request are unchanged and the cache is still alive. Because a curation changes earlier messages, the next request rereads what remains. In our tests a curation took 10 to 30 seconds on average, depending on the test; the one that looked up originals took 74. Real conversations take longer: the author's own seven curations, at 570K to 650K tokens each, took one to five minutes with Claude Opus 5.6 and GPT-6.3.
 
 **Why can't the model ask right after I enable it?**
 Adding a tool to an existing conversation can force a full reread, so the plugin waits for a moment when that happens anyway: after a curation or compaction while idle, or when a new turn starts after more than 70 minutes of inactivity. Background jobs and subagents may extend the wait. Automatic curation works in the meantime. With automatic curation and model requests on, new conversations have both tools, `curate_context` and `recall_context`, from the start.
@@ -69,6 +69,7 @@ Select Change settings at the bottom of the panel, then Self-curation under Comp
 | --- | --- | --- |
 | Curate automatically | all conversations | Or only the ones you turn on. A conversation's own switch comes first. Off means no conversation is curated, not even by hand; checkpoints and existing recall tools still work. Subagent conversations are not curated automatically unless you turn that on in Advanced |
 | When to curate automatically | 65% | Share of the window, capped by usable space and DSH's compaction threshold |
+| Most space to keep for curation | Unlimited | What looking up originals and writing summaries may take. In a very large window the percentage keeps more than that needs; with a limit, curation starts later. With 100K in a window of 1M it starts at 760K to 900K, depending on how much the model may answer at once and never above DSH's own threshold. Small windows still go by the percentage. The most a real curation has used is 42K, instruction included. The later it starts, the more every step reads |
 | Let the model request curation | on | Only in conversations with automatic curation on. Subagents do not get this tool |
 | When the model can ask | 60% | Share of the automatic threshold. Choose 40%, 50%, 60%, 70%, 80%, or Unlimited. With Unlimited, usage is reported from 60% on |
 | Curate while idle | off | At most once after a completed turn with no subagents running, 50 minutes after the last request; change the delay in Advanced. The call is wasted if you never return |
@@ -82,7 +83,7 @@ When the model has asked, the plugin checks again at the end of the turn. Curati
 ## How it works
 
 1. The task pauses. The model sees its current context, an index of it and the message about to be added, and rearranges what the last curation kept together with what has come since, based on what your work needs now. If space is tight, very long messages show only their beginning and end, and the model can read the rest. The system prompt, your latest question and tool results it has not read yet are left alone, except for single huge messages.
-2. If it will need something the context no longer spells out, it can look up the original first. Then it writes notes and marks what to summarize and what to omit; summaries can quote exact words. A conversation has one set of notes: they stay until the model writes them again, and then the new ones replace them. Unmarked messages stay as they are. No other tools run during a curation.
+2. If it will need something the context no longer spells out, it can look up the original first. Then it writes notes and marks what to summarize and what to omit; summaries can quote exact words. A conversation has one set of notes: they stay until the model writes them again, and then the new ones replace them. Unmarked messages stay as they are. No other tools run during a curation. With a long-term memory plugin, the notes end with what belongs there and has not been written yet, for the model to write after the curation, by the rules of that plugin.
 3. A plan with no marks, a failed command in the same reply, or a larger context than before needs a second confirmation. An increase that would trigger DSH's compaction at once, or exceed the window, is refused.
 4. If a round ends early, the marks made so far are applied and it goes on, except for an increase that was not confirmed. After two rounds without progress it returns to the chat, with DSH's own compaction as a fallback.
 5. The marks are written in one go. Whatever happens in between, a lost connection, an exit or a stop, each passage is either replaced as a whole or untouched.
@@ -138,7 +139,7 @@ Take these numbers with care:
 
 - The lower threshold puts DSH's own compaction at a disadvantage. The system prompt and the tools take about 10K and do not shrink with it, and it kept more of the recent messages than its setting says, so about 51K were left after each compaction and the threshold was soon reached again. It therefore compacts more often and costs more.
 - DSH 0.4 changed its compaction. We have not repeated the comparison.
-- Claude and GPT have not been compared with anything. Real use so far is five curations in four long conversations of the author (three with Claude Opus 5.6, two with GPT-6.3): each finished in one go, and the work went on.
+- Claude and GPT have not been compared with anything. Real use so far is seven curations in four long conversations of the author (five with Claude Opus 5.6, two with GPT-6.3): each finished in one go, and the work went on.
 - Self-curation rated 0.2 higher than never compacting. That is within the noise: the raters could not tell them apart.
 
 ## Limits

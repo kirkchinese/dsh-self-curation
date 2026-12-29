@@ -301,6 +301,25 @@ test('a request that only remarks on the notes leaves them and is listed with th
   assert.equal((await h.lastRecord()).notes, undefined)
 }, { curation: { thresholdTokens: 1000, retryGrowthTokens: 0, requestRatio: '0' } }))
 
+for (const [name, expected, { tools = ['read'], source = 'cc-memory', says = 'Contents of CLAUDE.md', meta, system }] of [
+  ['its index is in the context', true, { says: 'Contents of /memory/MEMORY.md' }],
+  ['the system prompt has its rules', true, { system: 'Save memories as files and list them in MEMORY.md.' }],
+  ...['memory', 'memory_save', 'add_memories', 'mcp__memory__create_entities', 'saveMemory'].map(tool => [`the tool ${tool}`, true, { tools: ['read', tool] }]),
+  ...['memory_search', 'get_memory_usage', 'write'].map(tool => [`only the tool ${tool}`, false, { tools: [tool] }]),
+  ['no tools at all', false, { tools: null }],
+  ['a person names the file', false, { source: 'user', says: 'What does MEMORY.md say?' }],
+  ['a subagent', false, { tools: ['memory_save'], says: 'Contents of /memory/MEMORY.md', meta: { origin: 'subagent' } }],
+]) {
+  test(`the notes ${expected ? 'list' : 'do not list'} what belongs in long-term memory: ${name}`, on([first], async h => {
+    h.session.append('request/header', { header: { config: h.session.requestHeader().config, ...(tools && { tools: tools.map(name => ({ name, description: 'a tool', parameters: { type: 'object' } })) }) }, reason: 'change' })
+    h.session.append('user/message', createUserMessage({ source: { kind: source }, content: [{ type: 'text', text: says }] }), { surfaceOp: 'append' })
+    await h.curate()
+    const instruction = lastText(h.model.calls[0])
+    assert.equal(/^1\. 要点：.*「待写入长期记忆」/m.test(instruction), expected)
+    assert.equal(instruction.split('长期记忆写入规则').length, expected ? 2 : 1)
+  }, { ...(meta && { meta }), ...(system && { system }) }))
+}
+
 test('notes are found in front of a summary or a restored passage only', () => {
   const heading = RESULT.zh.heading(false, 3, 6, '12-28 21:15', '1k')
   const message = (body, intro = '') => `${intro}<compacted-summary>\n${body}\n</compacted-summary>`

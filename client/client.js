@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const PACKAGE = '@kirkchinese/dsh-self-curation'
     /** Replacing the package brings a new page at once, but DSH keeps the other half until it restarts. */
-    const VERSION = '1.0.0-rc.5'
+    const VERSION = '1.0.0-rc.6'
     const ROW_ID = 'self-curation-engine'
     const TAB_ID = PACKAGE
     const TAB_KIND = 'self-curation'
@@ -241,7 +241,8 @@ window.__ModuleLoader__.load({
         refused: '保存失败。请检查数值或刷新后重试。', readOnly: '当前配置只能查看。', invalid: '请检查：',
         range: (min, max) => `请输入 ${min} 到 ${max} 之间的数值。`, least: n => `请输入不小于 ${n} 的整数。`, lessMargin: '额外预留太大，没有给整理留出空间，请调小。',
         advanced: '高级', example: '示例（1M 上下文）', threshold: n => `上下文用到 ${n} 时整理`,
-        fixed: n => `按固定值 ${n} token 触发，优先于百分比`, actual: n => `实际在约 ${n} token 时整理。`,
+        fixed: n => `按固定值 ${n} token 触发，优先于百分比`, limited: n => `最多留 ${n} token 给整理，优先于百分比`, actual: n => `实际在约 ${n} token 时整理。`,
+        mostSpace: (n, most) => n === 1 ? `有记录的一次整理用了 ${most} token。` : `有记录的最近 ${n} 次整理最多用了 ${most} token。`,
         from: n => `按自动整理线的比例算，约 ${n} token 起可申请。`, unrestricted: '不限用量。到自动整理线的 60% 时提醒模型。',
         rooms: ['继续整理', '直接放行'],
         capacity: (room, basic) => `留给整理 ${room} token · DSH 默认压缩：${basic}`,
@@ -254,6 +255,7 @@ window.__ModuleLoader__.load({
         languages: ['跟随对话', '中文', '英文'], times: '次', rounds: '轮',
         fields: {
           conversations: ['自动整理哪些对话'], roomRatio: ['什么时候自动整理'],
+          roomLimitTokens: ['最多给整理留多少空间', '查原文、写概括要用的空间。窗口大时按百分比留得太多，设个上限可以晚一点再整理。'],
           modelRequests: ['模型可以主动整理', '只在开着自动整理的对话里生效。关闭后，新对话不提供申请工具。'],
           idleCuration: ['闲置时先整理', n => `闲置满 ${n} 分钟、上下文又很大时，先整理一次。之后接着聊就不用重读全文；如果不再聊，这次就白花了。`],
           idleRatio: ['上下文到多大才整理', (p, n) => `自动整理线的 ${p}%，约 ${n} token。`],
@@ -262,7 +264,7 @@ window.__ModuleLoader__.load({
           archiveLimitMB: ['存档空间上限', '所有对话共用，0 表示不限。'], model: ['整理用的模型', '默认沿用对话的模型和缓存。'],
           thresholdTokens: ['固定整理线', '设为 0 时按百分比计算。'], subagents: ['自动整理子智能体对话', '跟随父对话：父对话自动整理时才整理。'], archive: ['存档原文', '关闭后，新原文只保留在对话记录里。'],
           language: ['整理指令语言'], protectTailTokens: ['另外保留最近多少内容', '最新的提问和还没读过的工具结果默认保留，单条特别长的消息除外。'],
-          segmentTokens: ['长对话分段大小', '把过长的一轮对话分成小段，便于单独整理。'], minRoomRatio: ['空间不足时折叠长消息', '剩余空间低于这个比例时，模型先看首尾，按需读全文。'],
+          segmentTokens: ['长对话分段大小', '把过长的一轮对话分成小段，便于单独整理。'], minRoomRatio: ['空间不足时折叠长消息', '剩余空间低于窗口的这个比例，而且不到预留的三分之一时，模型先看首尾，按需读全文。'],
           maxRounds: ['最多整理几轮', '一轮没整理完，先保留已做的改动再继续。'], maxSteps: ['每轮最多请求模型几次'],
           maxRestarts: ['每轮最多腾出几次空间', '空间用完时清除整理过程，保留已做的改动。'], maxOutputTokens: ['每次请求的输出上限'],
           retryGrowthTokens: ['再增加多少才整理', '整理后等上下文增长再自动整理或接受模型申请。手动整理不受影响。'], safetyMarginTokens: ['额外预留空间', '至少提前这么多开始整理，避免达到输入上限。'],
@@ -273,7 +275,7 @@ window.__ModuleLoader__.load({
         locale: 'en-US', title: 'Self-curation', guide: 'Check context usage, curate now, or review and undo changes.',
         button: 'Curate', buttonOff: 'Curate · off', used: 'Context used', at: n => `Curate at ${n}`, left: n => `About ${n} tokens left before the model curates this conversation.`,
         retry: n => `The model will try again after about ${n} more tokens.`, later: n => `Automatic curation will wait for about ${n} more tokens.`,
-        due: 'The model will curate before the next step.', fallback: 'DSH may compact the context first.',
+        due: 'The model will curate before the next step.', fallback: ' DSH may compact the context first.',
         about: n => `~${n}`, estimated: {
           replaced: 'Estimated: no message has been sent since the compaction or curation. The usage DSH shows elsewhere is usually too high until you send one.',
           model: 'Estimated: no message has been sent to this model yet. Models count the same content differently.',
@@ -334,7 +336,8 @@ window.__ModuleLoader__.load({
         readOnly: 'These settings are read-only.', invalid: 'Check: ',
         range: (min, max) => `Enter a value from ${min} to ${max}.`, least: n => `Enter a whole number of at least ${n}.`, lessMargin: 'This leaves no room for curation. Enter a smaller value.',
         advanced: 'Advanced', example: 'Example (1M context)', threshold: n => `Curate at ${n} of context`,
-        fixed: n => `Fixed trigger of ${n} tokens overrides this percentage`, actual: n => `Curation starts at about ${n} tokens.`,
+        fixed: n => `Fixed trigger of ${n} tokens overrides this percentage`, limited: n => `The limit of ${n} tokens for curation overrides this percentage`, actual: n => `Curation starts at about ${n} tokens.`,
+        mostSpace: (n, most) => n === 1 ? ` The one curation on record used ${most} tokens.` : ` The last ${n} curations on record used at most ${most} tokens.`,
         from: n => `A share of the automatic threshold. Requests start at about ${n} tokens.`, unrestricted: 'No minimum. Remind the model at 60% of the automatic threshold.',
         rooms: ['Continue curating', 'Return to chat'],
         capacity: (room, basic) => `${room} tokens for curation · DSH compaction: ${basic}`,
@@ -347,6 +350,7 @@ window.__ModuleLoader__.load({
         languages: ['Follow conversation', '中文', 'English'], times: 'times', rounds: 'rounds',
         fields: {
           conversations: ['Curate automatically'], roomRatio: ['When to curate automatically'],
+          roomLimitTokens: ['Most space to keep for curation', 'For looking up originals and writing summaries. In a large window the percentage keeps more than that takes; with a limit, curation can start later.'],
           modelRequests: ['Let the model request curation', 'Only in conversations with automatic curation on. Turn this off to omit the tool from new conversations.'],
           idleCuration: ['Curate while idle', n => `After ${n} minutes of inactivity, curate a large context once. That saves rereading the full conversation when you return. If you don’t return, the extra call is wasted.`],
           idleRatio: ['Minimum context size', (p, n) => `${p}% of the automatic threshold, about ${n} tokens.`],
@@ -355,7 +359,7 @@ window.__ModuleLoader__.load({
           archiveLimitMB: ['Archive limit', 'Shared across conversations. Set to 0 for no limit.'], model: ['Curation model', 'Use the same model by default to reuse cached context.'],
           thresholdTokens: ['Fixed trigger', 'Set to 0 to use the percentage.'], subagents: ['Auto-curate subagent conversations', 'Only when the conversation that started them is curated automatically.'], archive: ['Archive originals', 'When off, new originals stay only in the conversation log.'],
           language: ['Instruction language'], protectTailTokens: ['Extra recent content to keep', 'The latest question and unread tool results are kept by default, except for unusually large messages.'],
-          segmentTokens: ['Passage size', 'Split long turns into passages the model can curate individually.'], minRoomRatio: ['Fold long messages', 'Below this much free space, show the ends first. The model can read more on demand.'],
+          segmentTokens: ['Passage size', 'Split long turns into passages the model can curate individually.'], minRoomRatio: ['Fold long messages', 'When less than this share of the window is free, and less than a third of the space kept for curation, show the ends first. The model can read more on demand.'],
           maxRounds: ['Maximum rounds', 'Keep changes between rounds of an unfinished curation.'], maxSteps: ['Model calls per round'],
           maxRestarts: ['Maximum resets per round', 'If space runs out, discard working notes but keep changes.'], maxOutputTokens: ['Output limit per call'],
           retryGrowthTokens: ['Growth before curating again', 'Wait for this much growth before automatic or model-requested curation. Manual curation is always available.'], safetyMarginTokens: ['Extra headroom', 'Start at least this far below the input limit.'],
@@ -628,7 +632,7 @@ window.__ModuleLoader__.load({
       else if (active) {
         const left = tokens(next - used)
         hint = used >= next ? t.due : next > policy.threshold ? (retry ? t.retry(left) : t.later(left)) : t.left(left)
-        if (policy.compactsAt && next > policy.compactsAt) hint += ` ${t.fallback}`
+        if (policy.compactsAt && next > policy.compactsAt) hint += t.fallback
       }
       return div('scx-section',
         enabled && !subagent && div('scx-between', div('scx-label', t.automatic),
@@ -908,13 +912,14 @@ window.__ModuleLoader__.load({
     // Percentages are edited the way readers see them. The host stores the
     // *unused* share of the window for roomRatio. The request line is a choice.
     const defaults = {
-      conversations: 'all', roomRatio: 0.35, modelRequests: true, requestRatio: '60', roomFull: 'continue', archiveLimitMB: 1024, model: '', provider: '',
+      conversations: 'all', roomRatio: 0.35, roomLimitTokens: 0, modelRequests: true, requestRatio: '60', roomFull: 'continue', archiveLimitMB: 1024, model: '', provider: '',
       thresholdTokens: 0, idleCuration: false, idleRatio: 0.8, idleMinutes: 50, subagents: false, archive: true, language: 'auto',
       protectTailTokens: 0, segmentTokens: 24000, minRoomRatio: 0.08, maxRounds: 6,
       maxSteps: 16, maxRestarts: 3, maxOutputTokens: 32000, retryGrowthTokens: 32000,
       safetyMarginTokens: 32768, dataDir: '',
     }
     const bounds = { roomRatio: [40, 90], idleRatio: [10, 100], idleMinutes: [1, 1440], minRoomRatio: [2, 50], maxRounds: [1], maxSteps: [1], maxOutputTokens: [4096] }
+    const roomLimits = [0, 200_000, 150_000, 120_000, 100_000, 80_000]
     const percent = n => +(n * 100).toFixed(6)
     const displayed = (key, value) => key === 'roomRatio' ? percent(1 - value) : key === 'minRoomRatio' || key === 'idleRatio' ? percent(value) : value
 
@@ -934,6 +939,7 @@ window.__ModuleLoader__.load({
       const [custom, setCustom] = useState(null)
       const [status, setStatus] = useState('')
       const { value: overview } = useRequest(app.api, { action: 'overview', sessionId })
+      const { value: recent } = useRequest(app.api, { action: 'history', limit: 50 })
       const action = useAction()
       if (form && (!snap || snap.status === 'loading')) return note(t.loading)
       const values = { ...defaults, ...(snap?.value?.curation ?? overview?.config) }
@@ -956,7 +962,10 @@ window.__ModuleLoader__.load({
       const routed = custom ?? !!(current.provider || current.model)
       if (routed && (!current.provider || !current.model)) invalid.push(t.fields.model[0])
       const policy = overview?.policy ?? { window: 1000000, reserve: 128000, compactsAt: 800000 }
-      const byRoom = Math.floor(policy.window * (1 - current.roomRatio))
+      const byRatio = policy.window * (1 - current.roomRatio)
+      const byLimit = current.roomLimitTokens > 0 ? policy.window - current.roomLimitTokens : 0
+      const byRoom = Math.floor(Math.max(byRatio, byLimit))
+      const measured = (recent?.records ?? []).map(item => item.spaceUsed).filter(used => used > 0)
       const threshold = Math.min(current.thresholdTokens || byRoom, policy.compactsAt ?? Infinity, policy.window - policy.reserve - current.safetyMarginTokens)
       const source = overview?.policy ? overview.route?.model ?? t.own : t.example
       const active = snap?.status === 'ready' && snap.writable
@@ -968,7 +977,7 @@ window.__ModuleLoader__.load({
         discard()
         setStatus(t.savedConfig)
       })
-      const basic = ['conversations', 'roomRatio', 'modelRequests', 'requestRatio', 'idleCuration', 'idleRatio', 'roomFull', 'archiveLimitMB', 'model']
+      const basic = ['conversations', 'roomRatio', 'roomLimitTokens', 'modelRequests', 'requestRatio', 'idleCuration', 'idleRatio', 'roomFull', 'archiveLimitMB', 'model']
       const units = { archiveLimitMB: 'MB', idleMinutes: t.minutes, maxRounds: t.rounds, maxSteps: t.times, maxRestarts: t.times }
       function field(key) {
         if ((key === 'idleRatio' || key === 'idleMinutes') && !current.idleCuration) return null
@@ -993,6 +1002,11 @@ window.__ModuleLoader__.load({
           hint = raw === '0' ? t.unrestricted : threshold > 0 ? t.from(tokens(Math.floor(threshold * Number(raw) / 100))) : t.noSpace
         }
         else if (key === 'roomFull') control = h('select', options, ['continue', 'return'].map((v, i) => h('option', { key: v, value: v }, t.rooms[i])))
+        else if (key === 'roomLimitTokens') {
+          const choices = [...new Set([...roomLimits, values[key]])].sort((a, b) => (b || Infinity) - (a || Infinity))
+          control = h('select', options, choices.map(n => h('option', { key: n, value: n }, n === 0 ? t.unlimited : tokens(n))))
+          if (measured.length > 0) hint += t.mostSpace(measured.length, tokens(Math.max(...measured)))
+        }
         else if (key === 'language') control = h('select', options, ['auto', 'zh', 'en'].map((v, i) => h('option', { key: v, value: v }, t.languages[i])))
         else if (key === 'model') {
           control = h(React.Fragment, null,
@@ -1010,7 +1024,7 @@ window.__ModuleLoader__.load({
           control = div('scx-inline', h(Input, { ...options, className: 'scx-number', type: 'number', min, max, step: ratio ? 'any' : 1,
             'aria-invalid': parse(key, raw) === undefined }), note(units[key] ?? (ratio ? '%' : 'tokens')))
           if (key === 'roomRatio') {
-            const explanation = current.thresholdTokens ? t.fixed(tokens(current.thresholdTokens)) : t.threshold(`${displayed(key, current[key])}%`)
+            const explanation = current.thresholdTokens ? t.fixed(tokens(current.thresholdTokens)) : byLimit > byRatio ? t.limited(tokens(current.roomLimitTokens)) : t.threshold(`${displayed(key, current[key])}%`)
             hint = `${explanation} · ${source} · ${threshold > 0 ? t.actual(tokens(threshold)) : t.noSpace}`
           }
           if (key === 'safetyMarginTokens' && threshold <= 0) hint = t.lessMargin

@@ -47,7 +47,7 @@ Across 15 tasks and 160 checks, self-curation passed all of them, the same as ne
 | --- | --- |
 | 🧭 **Picks the moment** | The model can ask to curate when a piece of work is done or the topic changes. If it doesn't, curation starts by itself at about 65% of the window |
 | ✂️ **Keeps what the task needs** | It decides by what matters for the work at hand, not just by age. Whatever it does not touch stays exactly as it was |
-| 📝 **Carries its notes along** | It first writes down where things stand, what comes next and what was agreed. The notes stay in the new context word for word |
+| 📝 **Carries its notes along** | It first writes down where things stand, what comes next and what was agreed. The notes stay in the new context word for word. With a long-term memory plugin, they also list what is worth writing there |
 | 🔍 **Originals on demand** | Summarized text is not gone. The model finds the original by keyword, checkpoint or message number, and can put it back during the next curation |
 | 💾 **Checkpoints** | Save one when a stretch of work is done. Later just say “look at checkpoint #2” |
 | ↩️ **Undo** | Take back a whole curation, or restore a single passage. You see the impact first |
@@ -106,7 +106,7 @@ It can judge wrong, but the originals are still in the session log. The model ca
 <details>
 <summary><b>Does it work with Claude and GPT?</b></summary>
 
-Yes. By default the model of the conversation does the curating. Only DeepSeek has been measured against DSH's own compaction so far. Claude Opus 5.6 and GPT-6.3 have curated four of the author's own long conversations, five times in all; each curation finished in one go, and the work went on. Good or bad, please [tell me](https://github.com/kirkchinese/dsh-self-curation/issues) how it goes.
+Yes. By default the model of the conversation does the curating. Only DeepSeek has been measured against DSH's own compaction so far. Claude Opus 5.6 and GPT-6.3 have curated four of the author's own long conversations, seven times in all; each curation finished in one go, and the work went on. Good or bad, please [tell me](https://github.com/kirkchinese/dsh-self-curation/issues) how it goes.
 
 </details>
 

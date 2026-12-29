@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.6 (2026-12-29)
+
+- A new setting, “Most space to keep for curation”. In a very large window the percentage keeps far more than a curation takes; with a limit in tokens, curation starts later. Unlimited by default. The settings page shows how much the latest curations used at most; that number, and the one in the details of a curation, now include the instruction.
+- With a long-term memory plugin, the notes list what belongs in long-term memory and has not been written there yet, for the model to write after the curation, by the rules of that plugin. Nothing changes without such a plugin, and subagents are left out.
+- When little space is kept for curation on purpose, long messages are no longer shortened right away, only once less than a third of it is left.
+
 ## 1.0.0-rc.5 (2026-12-29)
 
 - More accurate sizes. An answer counts as the output tokens its request reported, including reasoning the log does not hold. The system prompt and the tools have a price of their own. Right after a compaction, prices come from the requests before it. Replayed on 1,507 real conversations, the median error of the first size after a compaction fell from 7.9% to 2.4%, and from 32% to 2.7% when the plugin had just been installed.

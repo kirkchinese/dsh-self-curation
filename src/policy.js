@@ -3,7 +3,9 @@
  *
  * The room is the space the curation dialogue can use beyond the current
  * context. By default the plugin keeps `roomRatio` of the window free for it:
- * 35% of a 1M window is about 367K, so curation starts near 682K.
+ * 35% of a 1M window is about 367K, so curation starts near 682K. Real
+ * curations needed 10K to 42K, whatever the window, so a limit in tokens can
+ * let a large window fill up further.
  * @module policy
  */
 
@@ -90,12 +92,12 @@ export const TOO_SMALL = 'WINDOW_TOO_SMALL'
  * @param {number} input.window - context window of the route.
  * @param {number} input.reserve - output tokens a main-conversation request reserves.
  * @param {number | null} input.compactsAt - where DSH's own compaction starts, if enabled.
- * @param {{ thresholdTokens: number, roomRatio: number, requestRatio: string, safetyMarginTokens: number }} input.config - curation config.
+ * @param {{ thresholdTokens: number, roomRatio: number, roomLimitTokens?: number, requestRatio: string, safetyMarginTokens: number }} input.config - curation config.
  * @returns {{ window: number, reserve: number, threshold: number, requestAt: number, room: number, compactsAt: number | null }} the policy.
  * @throws {Error} when no positive threshold fits the window.
  */
 export function resolvePolicy({ window, reserve, compactsAt, config }) {
-  const byRoom = Math.floor(window * (1 - config.roomRatio))
+  const byRoom = Math.floor(Math.max(window * (1 - config.roomRatio), config.roomLimitTokens > 0 ? window - config.roomLimitTokens : 0))
   let threshold = config.thresholdTokens > 0 ? config.thresholdTokens : byRoom
   threshold = Math.min(threshold, compactsAt ?? Infinity, window - reserve - config.safetyMarginTokens)
   if (!(threshold > 0)) throw Object.assign(new Error(`a ${window}-token window leaves no room for a curation (${reserve} reserved for output)`), { code: TOO_SMALL })

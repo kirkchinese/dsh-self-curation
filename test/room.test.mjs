@@ -89,9 +89,11 @@ test('a failed mark is named by its number, and results of the tool are not anno
 
 test('the space a round needed is measured from the usage of its calls', async () => {
   const { input, model } = setup({ script: [DROP_OLD, DONE] })
-  const { spaceUsed, initialRoom } = await runRound(input)
+  const { spaceUsed, initialRoom, instructionTokens } = await runRound(input)
   const [first, second] = model.calls.map(call => call.messages.reduce((total, message) => total + estimate(message), 300))
-  assert.equal(spaceUsed, second + 500 - first)
+  assert.equal(instructionTokens, input.snapshot.estimate(model.calls[0].messages.at(-1)))
+  assert.ok(instructionTokens > 0)
+  assert.equal(spaceUsed, instructionTokens + second + 500 - first)
   assert.ok(spaceUsed < initialRoom)
 })
 

@@ -70,3 +70,15 @@ test('no automatic pressure limit is not a zero-token ceiling; input safety stil
   assert.equal(resolvePolicy({ ...route, compactsAt: 300_000, config }).threshold, 300_000)
   assert.throws(() => resolvePolicy({ ...route, compactsAt: 0, config }), /leaves no room for a curation/)
 })
+
+test('a limit for the curation space lets a large window fill up further and changes nothing in a small one', () => {
+  const config = { thresholdTokens: 0, roomRatio: 0.35, roomLimitTokens: 100_000, safetyMarginTokens: 32_768, requestRatio: '60' }
+  const at = (window, reserve, changes = {}) => resolvePolicy({ window, reserve, compactsAt: null, config: { ...config, ...changes } }).threshold
+  assert.equal(at(1_000_000, 32_000), 900_000)
+  assert.equal(at(1_000_000, 128_000), 839_232, 'what the model may answer still counts')
+  assert.equal(at(1_000_000, 32_000, { roomLimitTokens: 0 }), 650_000)
+  assert.equal(at(1_000_000, 32_000, { roomLimitTokens: 400_000 }), 650_000, 'more than the percentage keeps anyway')
+  assert.equal(at(128_000, 16_000), 79_232)
+  assert.equal(at(128_000, 16_000), at(128_000, 16_000, { roomLimitTokens: 0 }))
+  assert.equal(at(1_000_000, 32_000, { thresholdTokens: 300_000 }), 300_000, 'a fixed line comes first')
+})

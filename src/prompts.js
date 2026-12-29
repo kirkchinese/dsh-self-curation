@@ -183,6 +183,11 @@ export const INSTRUCTION = split({
     'Notes: the user edited the notes above. They enter the new context word for word and need not be sent again. What you add follows them; sent again, it replaces your previous addition.',
   ],
   found: ['查到的内容写具体结果，不只写出处。', 'Include what was looked up itself, not only where it is.'],
+  // Which content that is, and how to write it, are rules of the memory. They are not repeated here.
+  memory: [
+    '符合长期记忆写入规则、但还没有写入的内容，逐条列在要点末尾的「待写入长期记忆」下，整理后再写入。已写入的不再列出；没有就不写这一项。',
+    'Content that meets the rules of long-term memory but has not been written there is listed at the end of the notes, item by item, under "To be written to long-term memory", and written after the curation. What has been written is no longer listed; without such content, leave this out.',
+  ],
   mark: [
     '标记：标出要概括或省略的范围，然后发送 done。没有标记的内容原样保留，只写要点不会减小上下文。',
     'Marks: mark the ranges to summarize or drop, then send done. Unmarked content stays verbatim; notes alone do not reduce the context.',
@@ -319,6 +324,7 @@ function commandList(t, useTool) {
  * @param {string} [d.points] - checkpoints since the last curation.
  * @param {{ round: number, reason: string, applied: number, failed?: number, before: number } | null} d.again - set from round 2 on.
  * @param {boolean} d.removed - originals were taken out before, so there is something to look up.
+ * @param {boolean} [d.memory] - the conversation has a long-term memory.
  * @param {'recall' | 'archive' | 'log'} d.originals - how originals are read afterwards.
  * @param {boolean} d.useTool - the conversation has the tool.
  * @param {boolean} d.returnOnFull - the round ends when the workspace runs out.
@@ -329,12 +335,12 @@ function commandList(t, useTool) {
  */
 export function instruction(d) {
   const t = INSTRUCTION[d.lang]
+  const space = d.lang === 'en' ? ' ' : ''
   const steps = [
     ...(d.removed ? [t.lookUp] : []),
-    (d.fixed ? t.fixedNotes : d.notes ? t.keepNotes : d.earlier ? t.renewNotes(d.earlier.time, d.earlier.seq) : t.writeNotes) + (d.removed ? (d.lang === 'en' ? ' ' : '') + t.found : ''),
+    [d.fixed ? t.fixedNotes : d.notes ? t.keepNotes : d.earlier ? t.renewNotes(d.earlier.time, d.earlier.seq) : t.writeNotes, d.removed && t.found, d.memory && t.memory].filter(Boolean).join(space),
     t.mark,
   ].map((text, index) => `${index + 1}. ${text}`)
-  const space = d.lang === 'en' ? ' ' : ''
   return [
     d.status,
     '',
@@ -492,7 +498,7 @@ export const INDEX = split({
   injected: ['系统注入', 'injected'],
   nodes: ['个节点', 'nodes'],
   protected: ['受保护', 'protected'],
-  returns: [size => `（其中 ${size} 移除后会自动补回）`, size => ` (${size} is added back automatically if removed)`],
+  returns: [size => `（其中 ${size} 移除后会自动补回最新内容）`, size => ` (${size}: the current version is added back automatically if removed)`],
   back: ['移除后自动补回', 'added back if removed'],
   previous: ['上次整理留下的', 'Kept by the last curation'],
   added: ['这一轮新增的', 'New since then'],

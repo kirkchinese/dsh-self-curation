@@ -818,3 +818,20 @@ test('turned off, the plugin leaves everything to DSH', on({ script: [], curatio
   assert.match((await host.engine.runCommand({ agent: host.agent, rawInput: '' })).text, /已在插件设置里关闭/)
   await assert.rejects(host.engine.handleRequest({ action: 'curate', sessionId: 'session-real' }), /turned off/)
 }))
+
+test('with a limit for the curation space, a large context is curated late and still shown in full', on({
+  turns: 1, idle: true, filler: 'x'.repeat(12_000), count: text => text.length * 2, script: [`${mark(drop('S1', 'S9', '早期话题'))}\n${DONE}`],
+  curation: { thresholdTokens: 0, roomLimitTokens: 100_000 },
+}, async (host) => {
+  // DSH 0.3 compacts at 80% of the window, 0.4 at 90%. A turn is 48K.
+  const { threshold } = (await host.engine.handleRequest({ action: 'overview', sessionId: host.session.id })).policy
+  assert.ok(threshold >= 800_000, `at ${threshold}`)
+  for (let turn = 2; (turn - 1) * 48_000 < threshold; turn += 1) host.addTurn(turn)
+  host.session.append('turn/start', { turn: 99 })
+  host.agent.phase = 'running'
+  await host.step([personSays('接着做')])
+  const record = await host.lastRecord()
+  assert.equal(record.outcome, 'done')
+  assert.equal(record.trigger, 'pressure')
+  assert.deepEqual(record.rounds[0].folded, [])
+}))

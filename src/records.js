@@ -77,7 +77,7 @@ export function summarizeRecord(record) {
     failed: rounds.reduce((total, round) => total + (round.failed ?? []).length, 0),
     folded: rounds.some(round => (round.folded ?? []).length > 0),
     spaceUsed: Math.max(0, ...rounds.map(round => round.spaceUsed ?? 0)),
-    space: Math.max(0, ...rounds.map(round => round.initialRoom ?? 0)),
+    space: Math.max(0, ...rounds.map(round => (round.initialRoom ?? 0) + (round.instructionTokens ?? 0))),
     usage: record.usage,
     route: record.route,
     error: record.error,

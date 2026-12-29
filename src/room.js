@@ -39,8 +39,23 @@ function excerpt(text, lang) {
   return [head, INSTRUCTION[lang].cut(text.length - head.length - tail.length), tail].join('\n')
 }
 
+const WRITING = new Set(['add', 'capture', 'create', 'record', 'remember', 'save', 'store', 'update', 'write'])
+
+/**
+ * Whether the conversation has a long-term memory that the model writes itself: a tool for it, going by the words of
+ * its name (`memory`, `memory_save`, `add_memories`), or the rules for a directory with a MEMORY.md. Subagents leave
+ * the writing to the conversation that started them.
+ */
+function hasMemory({ nodes, session }, tools = []) {
+  if (session.header?.origin === 'subagent') return false
+  return tools.some(({ name }) => {
+    const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/)
+    return words.some(word => word === 'memory' || word === 'memories') && (words.length === 1 || words.some(word => WRITING.has(word)))
+  }) || nodes.some(({ kind, message }) => (kind === 'system' || kind === 'developer' || kind === 'context') && /\bMEMORY\.md\b/.test(blocksText(message.content)))
+}
+
 /** Collect the snapshot data without changing the cached conversation prefix. */
-function buildInstruction({ plan, view, round, continuation, manual, note, ahead, returnOnFull, archived, useTool, status }) {
+function buildInstruction({ plan, view, round, continuation, manual, note, ahead, returnOnFull, archived, useTool, memory, status }) {
   const { snapshot, policy, newNotes, notesKept, notesTime, carrier, fixedNotes, checkpoints } = plan
   const { lang, segments, boundary } = snapshot
   const t = INDEX[lang]
@@ -49,7 +64,7 @@ function buildInstruction({ plan, view, round, continuation, manual, note, ahead
     lang, status, total: plan.totalBefore, constant: plan.fixedTokens, window: policy.window, incoming: policy.incomingTokens > 0, ahead: excerpt(ahead, lang),
     auto: policy.threshold, dsh: policy.compactsAt ?? null, next: policy.next, manual, wish: note || undefined,
     notes: newNotes, earlier: notesKept ? { time: notesTime, seq: carrier.seq } : undefined, fixed: !!fixedNotes, points: points.slice(-16000) || undefined,
-    again: continuation ? { ...continuation, round } : null, removed: boundary >= 0,
+    again: continuation ? { ...continuation, round } : null, removed: boundary >= 0, memory,
     originals: plan.canRecall ? 'recall' : archived ? 'archive' : 'log', useTool, returnOnFull,
     segments: segments.length, index: renderIndex(snapshot, view.folded),
     folded: view.foldedInfo.map(info => t.foldItem(info.seq, fmtCompact(info.tokens))).join(t.separator) || undefined,
@@ -237,10 +252,11 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
   const requestSignal = stop === undefined ? signal : AbortSignal.any([signal, stop])
   const tools = header.tools === undefined ? undefined : [...header.tools]
   const useTool = tools?.some(tool => tool.name === 'curate_context')
+  const memory = hasMemory(snapshot, tools)
   const minOutput = Math.min(MIN_OUTPUT_TOKENS, config.maxOutputTokens)
 
   const makeInstruction = (left, step) => buildInstruction({
-    plan, view, round, continuation, manual, note, ahead, returnOnFull, archived: archiveSample !== null, useTool,
+    plan, view, round, continuation, manual, note, ahead, returnOnFull, archived: archiveSample !== null, useTool, memory,
     status: curationLine({ round, step, left, after: plan.projectedTotal(), before: plan.totalBefore }),
   })
   // Two passes: the instruction quotes the room, and the room depends on the instruction's size.
@@ -253,6 +269,8 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
   coreBase = view.tokens + textTokens(opening)
 
   const conversation = [userInput(opening)]
+  // What it comes to for this model. The room is planned with `textTokens`, which never counts too little.
+  const instructionTokens = snapshot.estimate(conversation[0])
   const transcript = [{ role: 'instruction', round, text: opening, window: windowSize, initialRoom, folded: view.foldedInfo }]
   const usage = {}
   let steps = 0
@@ -262,7 +280,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
   let baseMeasured = false
   let warned = false
   let idleSteps = 0
-  /** The most this round needed beyond the conversation, by the usage the provider reported. */
+  /** The most this round needed beyond the conversation, instruction included, by the usage the provider reported. */
   let spaceUsed = 0
   let emptyAskedAt = continuation?.allowEmpty ? 0 : undefined
   /** What `view` and `read` have shown since the scratch was last cleared. */
@@ -270,7 +288,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
   /** @type {number | undefined} */
   let forcedCap
 
-  const finish = (end, error) => ({ plan, notes: plan.newNotes, committed: plan.committed, end, steps, restarts, transcript, usage, window: windowSize, initialRoom, spaceUsed, ...(error === undefined ? {} : { error }) })
+  const finish = (end, error) => ({ plan, notes: plan.newNotes, committed: plan.committed, end, steps, restarts, transcript, usage, window: windowSize, initialRoom, instructionTokens, spaceUsed, ...(error === undefined ? {} : { error }) })
 
   /** Clear the scratch exchanges and resume from the base plus the current plan. */
   const restart = (reason) => {
@@ -341,7 +359,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
       coreBase = actualPrompt
       baseMeasured = true
     }
-    if (baseMeasured && actualPrompt !== undefined) spaceUsed = Math.max(spaceUsed, actualPrompt + (assembler.usage.outputTokens ?? 0) - coreBase)
+    if (baseMeasured && actualPrompt !== undefined) spaceUsed = Math.max(spaceUsed, instructionTokens + actualPrompt + (assembler.usage.outputTokens ?? 0) - coreBase)
 
     const blocks = assembler.blocks()
     const text = blocksText(blocks)
@@ -487,5 +505,6 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
  * @property {Record<string, number>} usage - summed provider usage.
  * @property {number} window - the window the round worked in.
  * @property {number} initialRoom - room beyond the base at the start.
- * @property {number} spaceUsed - the most of it that was in use.
+ * @property {number} instructionTokens - size of the instruction, which the base includes.
+ * @property {number} spaceUsed - the most that was in use beyond the conversation, instruction included.
  */

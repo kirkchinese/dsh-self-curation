@@ -102,7 +102,7 @@ test('cutting what DSH puts back by itself counts as no saving, and the model is
   for (const turn of [4, 5]) host.addTurn(turn)
   await host.curate()
   const [index, tried] = host.model.calls.map(lastText)
-  assert.match(index, /S5 .*系统注入×1（其中 1k 移除后会自动补回）/)
+  assert.match(index, /S5 .*系统注入×1（其中 1k 移除后会自动补回最新内容）/)
   assert.match(index, /S3 .*系统注入×1\n/, 'an outdated one is gone for good')
   assert.match(tried, /1\.1 省略 seq 15：/)
   assert.match(tried, /1\.2 失败：范围中约 1k 是 DSH 自动加入的内容，移除后会重新加入，上下文不会变小/)
