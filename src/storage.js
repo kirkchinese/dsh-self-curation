@@ -3,9 +3,9 @@ import { lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir, stat } from
 import { dirname, join } from 'node:path'
 import { ARCHIVE_DIR, ARCHIVE_NAME, writePrivate } from './archive.js'
 import { RECORD_NAME, redact, sessionDirName } from './records.js'
-import { ARCHIVE } from './prompts.js'
+import { LABELS } from './prompts.js'
 
-const NOTICE = `${ARCHIVE.zh.cleared}\n${ARCHIVE.en.cleared}\n`
+const NOTICE = LABELS.cleared
 const OWNER = '.session'
 
 /** A process killed between write and rename cannot run its own cleanup. */

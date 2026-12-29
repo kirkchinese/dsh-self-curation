@@ -11,7 +11,8 @@ import { join } from 'node:path'
 import { startFrom } from '../src/price.js'
 import { replaceRanges } from '../src/transaction.js'
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { cmd, lastText } from './helpers.mjs'
+import { ANY, cmd, lastText, like } from './helpers.mjs'
+import { FOLD, INSTRUCTION, REASONS, RESULT, ROOM } from '../src/prompts.js'
 import { makeHost, personSays } from './host.mjs'
 
 const mark = (...actions) => cmd({ op: 'mark', actions })
@@ -62,8 +63,7 @@ test('a round that ends early applies its marks, and the next one is told to go 
   assert.equal(record.outcome, 'done')
   assert.deepEqual(record.rounds.map(round => [round.end, round.applied.length]), [['steps', 1], ['done', 1]])
   const second = lastText(host.model.calls[2])
-  assert.match(second, /第 2 轮。上一轮因.*结束/)
-  assert.match(second, /\d+ 处标记已应用/)
+  assert.match(second, like(INSTRUCTION.again(2, REASONS.steps, 1, 0, ANY, ANY)))
 }))
 
 test('a range curated twice archives the original messages, not the earlier summary', on({
@@ -72,7 +72,7 @@ test('a range curated twice archives the original messages, not the earlier summ
 }, async (host) => {
   await host.step()
   const [checkpoint] = checkpoints(host)
-  const path = /原文存档：(\S+)/.exec(checkpoint.content[0].text)?.[1]
+  const path = /Original archived at: (\S+)/.exec(checkpoint.content[0].text)?.[1]
   const archived = await readFile(path, 'utf8')
   assert.match(archived, /ORIGINAL-1 /)
   assert.match(archived, /ORIGINAL-4 /)
@@ -181,12 +181,14 @@ test('before a switch to a model with a smaller window, the model that holds the
   await host.step([], undefined, { provider: 'fake', model: 'smaller' })
   assert.equal(host.model.calls.length, 2)
   assert.deepEqual([host.model.calls[0].provider, host.model.calls[0].model], ['fake', 'fake'])
-  assert.match(lastText(host.model.calls[0]), /窗口 1M。[\s\S]*用户已切换模型：整理后由 smaller（窗口 180k）继续/)
+  const instruction = lastText(host.model.calls[0])
+  assert.match(instruction, like(INSTRUCTION.size(ANY, ANY, '1M', false)))
+  assert.match(instruction, like(INSTRUCTION.switched('smaller', '180k')))
   const record = await host.lastRecord()
   assert.equal(record.outcome, 'done')
   assert.equal(record.policy.window, 180_000)
   assert.ok(record.after < record.policy.threshold)
-  assert.match(checkpoints(host)[0].content[0].text, /^上下文整理的结果，由负责整理的模型写入，不是用户的新消息。/, 'it does not tell the new model that it wrote this')
+  assert.match(checkpoints(host)[0].content[0].text, /^The model that curated the context of this conversation wrote this; /, 'it does not tell the new model that it wrote this')
 }))
 
 test('it runs before DSH would compact by its own count, without forcing a cut', on({
@@ -245,8 +247,45 @@ test('a model chosen for curating works in its own window', on({
 }, async (host) => {
   await host.curate()
   assert.equal(host.model.calls[0].model, 'smaller')
-  assert.match(lastText(host.model.calls[0]), /窗口 180k。/)
+  assert.match(lastText(host.model.calls[0]), like(INSTRUCTION.size(ANY, ANY, '180k', false)))
+  assert.match(lastText(host.model.calls[0]), like(INSTRUCTION.standIn('fake', '1M')))
 }))
+
+test('a model chosen for curating that the user has just switched to curates for itself', on({
+  turns: 12, filler: 'x'.repeat(20_000), windows: { smaller: 180_000 }, curation: { thresholdTokens: 0, provider: 'fake', model: 'smaller' },
+  script: [mark(...range(1, 12).map(id => drop(id, id, '早期'))), DONE],
+}, async (host) => {
+  await host.step([], undefined, { provider: 'fake', model: 'smaller' })
+  assert.equal(host.model.calls[0].model, 'smaller')
+  const instruction = lastText(host.model.calls[0])
+  for (const other of [INSTRUCTION.switched, INSTRUCTION.standIn]) assert.doesNotMatch(instruction, like(other(ANY, ANY)))
+  assert.match(checkpoints(host)[0].content[0].text, /^You wrote this while curating /)
+}))
+
+test('what comes next is said as it is: by hand only, a window that is too small, the wish of the leading model', async () => {
+  const opening = async (options, act) => {
+    const host = await makeHost({ script: [DONE, DONE], ...options })
+    try { await act(host); return lastText(host.model.calls[0]) } finally { await host.dispose() }
+  }
+  const byHand = await opening({ idle: true, curation: { conversations: 'chosen', thresholdTokens: 0 } }, host => host.curate())
+  assert.ok(byHand.includes(INSTRUCTION.why.manual))
+  assert.match(byHand, like(INSTRUCTION.limits(undefined, ANY)))
+  assert.doesNotMatch(byHand, /by itself at/)
+  const smaller = await opening({ turns: 12, filler: 'x'.repeat(20_000), windows: { smaller: 50_000 }, curation: { thresholdTokens: 0 } }, host => host.step([], undefined, { provider: 'fake', model: 'smaller' }))
+  assert.match(smaller, like(INSTRUCTION.fit('50k', ANY)))
+  assert.doesNotMatch(smaller, /no size you have to reach/)
+  const itself = await opening({ turns: 24, filler: 'x'.repeat(20_000), windows: { smaller: 180_000 }, curation: { thresholdTokens: 0, provider: 'fake', model: 'smaller' } }, host => host.step([], undefined, { provider: 'fake', model: 'smaller' }))
+  assert.match(itself, like(INSTRUCTION.fit('180k', ANY)))
+})
+
+for (const [window, turns, length] of [[131_072, 140, 388], [65_536, 80, 260]]) {
+  test(`a full window of ${window} tokens leaves room for the instruction`, on({ windows: { fake: window }, turns, filler: '中'.repeat(length), curation: { thresholdTokens: 0, segmentTokens: 24_000 }, script: [DONE, DONE] }, async (host) => {
+    await host.step()
+    const { rounds: [{ end, initialRoom }] } = await host.lastRecord()
+    assert.deepEqual([end, host.model.calls.length], ['done', 2])
+    assert.ok(initialRoom >= 8192, `${initialRoom}`)
+  }))
+}
 
 // ---------------------------------------------------------------- called off, held back, or refused
 
@@ -509,8 +548,9 @@ test('what follows /curate is the person\'s request, quoted to the model in ever
   curation: { maxSteps: 2 },
 }, async (host) => {
   await host.curate(' 保留接口细节')
-  assert.match(lastText(host.model.calls[0]), /用户要求，优先于要点：「保留接口细节」/)
-  assert.match(lastText(host.model.calls[2]), /「保留接口细节」[\s\S]*第 2 轮。上一轮因/)
+  const wish = INSTRUCTION.wish('保留接口细节')
+  assert.match(lastText(host.model.calls[0]), like(wish))
+  assert.match(lastText(host.model.calls[2]), like(`${wish}\n\n${INSTRUCTION.again(2, REASONS.steps, 1, 0, ANY, ANY)}`))
   assert.equal((await host.history())[0].note, '保留接口细节')
 }))
 
@@ -527,11 +567,11 @@ test('the first reply writes notes for later rounds and the record', on({
 test('manual curation can finish unchanged below or above the threshold', async () => {
   const below = await makeHost({ script: [DONE, DONE], idle: true, turns: 5 })
   assert.match((await below.curate()).text, /没有需要整理的内容/)
-  assert.match(lastText(below.model.calls[0]), /结束整理，同一次回复中其他指令的结果不再返回；其中有指令失败时不生效/)
+  assert.match(lastText(below.model.calls[0]), like(INSTRUCTION.done))
   await below.dispose()
   const above = await makeHost({ script: [DONE, DONE], idle: true })
   assert.match((await above.curate()).text, /没有需要整理的内容/)
-  assert.match(lastText(above.model.calls[0]), /本次整理由用户发起。/)
+  assert.match(lastText(above.model.calls[0]), like(INSTRUCTION.why.manual))
   assert.equal(above.model.calls.length, 2)
   await above.dispose()
 })
@@ -656,7 +696,7 @@ test('a folded message can be read to the end without a gap, although no part ha
   idle: true, turns: 1, windows: { fake: 40_000 }, curation: { safetyMarginTokens: 0, maxSteps: 40 }, repeat: true,
   script: [options => {
     const next = /"op":"read","seq":14,"from":(\d+)/.exec(lastText(options))?.[1]
-    return next === undefined && /seq 14，共 \d+ 字，第 \d+–\d+ 字/.test(lastText(options)) ? `${mark({ action: 'drop', from_seq: 12, to_seq: 14, text: '日志' })}\n${DONE}` : cmd({ op: 'read', seq: 14, from: Number(next ?? 0) })
+    return next === undefined && like(ROOM.readPart(14, ANY, ANY, ANY)).test(lastText(options)) ? `${mark({ action: 'drop', from_seq: 12, to_seq: 14, text: '日志' })}\n${DONE}` : cmd({ op: 'read', seq: 14, from: Number(next ?? 0) })
   }],
 }, async (host) => {
   host.addTurn(2, { result: `${'x'.repeat(8000)}FIRSTKEY${'x'.repeat(12_000)}SECONDKEY${'x'.repeat(12_000)}THE END`, finish: false })
@@ -666,13 +706,45 @@ test('a folded message can be read to the end without a gap, although no part ha
   assert.equal((await host.lastRecord()).outcome, 'done')
 }))
 
+test('the middle of a folded summary, with the notes at its beginning, can be read where the fold says', on({
+  turns: 36, filler: 'q'.repeat(14_000), windows: { fake: 300_000 }, curation: { thresholdTokens: 200_000, minRoomRatio: 0.5, protectTailTokens: 0, segmentTokens: 24_000 },
+  script: [
+    `${cmd({ op: 'notes', text: Array.from({ length: 260 }, (_, i) => `note line ${i}: agreement number ${i} still holds`).join('\n') })}\n${mark({ action: 'summarize', segment: 'S1', text: 'first detail '.repeat(600) })}\n${DONE}`,
+    ({ messages }) => {
+      const shown = messages.map(message => message.content.map(block => block.text ?? '').join('\n')).find(text => text.includes('note line 0:'))
+      const seq = Number(/"op":"read","seq":(\d+)/.exec(shown)?.[1])
+      return `${cmd({ op: 'read', seq })}\n${cmd({ op: 'read', seq, lines: '150-160' })}`
+    },
+    DONE, DONE,
+  ],
+}, async (host) => {
+  await host.step()
+  host.addTurn(40)
+  await host.engine.records.update(String(host.session.id), () => ({ holdUntil: null, lastSize: null, holdFor: null }))
+  await host.step()
+  const inside = 'note line 150:'
+  assert.ok(!host.model.calls[1].messages.some(message => message.content.some(block => block.text?.includes(inside))), 'it is folded away')
+  const [whole, part] = lastText(host.model.calls[2]).split('\n2. read →')
+  assert.ok(whole.includes(inside))
+  assert.ok(part.includes(inside) && !part.includes('note line 100:'), part.slice(0, 200))
+}))
+
+test('a reply follows the language of the message it comes with', on({}, async (host) => {
+  const said = () => host.events('command/done').at(-1).data.text
+  await host.step([personSays('接着做，请用中文回答我。')])
+  assert.match(said(), /\p{Script=Han}/u)
+  await host.engine.records.update(String(host.session.id), () => ({ holdUntil: null, lastSize: null, holdFor: null }))
+  await host.step([personSays('Please use English from now on.')])
+  assert.doesNotMatch(said(), /\p{Script=Han}/u)
+}))
+
 test('long tool-call arguments can be folded too', on({ idle: true, turns: 2, windows: { fake: 64_000 }, script: [DONE, DONE], repeat: true }, async (host) => {
   const at = { turn: 3, step: 1 }
   const args = JSON.stringify({ file_path: 'a.txt', text: 'x'.repeat(210_000) })
   host.session.append('turn/start', { turn: 3 })
   host.session.append('step/start', at)
   host.session.append('user/message', personSays('写文件'), { surfaceOp: 'append' })
-  host.session.append('assistant/message', { ...at, message: createAssistantMessage({ source: { provider: 'fake', model: 'fake' }, content: [{ type: 'tool-call', id: 'write-1', name: 'write', arguments: args }] }), stream: [] }, { surfaceOp: 'append' })
+  const { seq } = host.session.append('assistant/message', { ...at, message: createAssistantMessage({ source: { provider: 'fake', model: 'fake' }, content: [{ type: 'tool-call', id: 'write-1', name: 'write', arguments: args }] }), stream: [] }, { surfaceOp: 'append' })
   host.session.append('tool/call', { ...at, callId: 'write-1', name: 'write', arguments: args })
   host.session.append('tool/result', { ...at, message: createToolResultMessage({ callId: 'write-1', content: [{ type: 'text', text: 'ok' }], isError: false }) }, { surfaceOp: 'append' })
   host.session.append('step/end', at)
@@ -680,19 +752,25 @@ test('long tool-call arguments can be folded too', on({ idle: true, turns: 2, wi
   const call = host.model.calls[0].messages.flatMap(message => message.content).find(block => block.type === 'tool-call')
   const { file_path: path, text } = JSON.parse(call.arguments)
   assert.deepEqual([call.id, call.name, path], ['write-1', 'write', 'a.txt'])
-  assert.ok(text.length < 10_000 && /\[已折叠\]/.test(text))
+  assert.ok(text.length < 10_000)
+  assert.match(text, like(FOLD.marker(seq, ANY, 202000)))
 }))
 
 test('with archives off, the price and the rules say so', on({
-  idle: true, turns: 2, filler: 'x'.repeat(190), curation: { archive: false, protectTailTokens: 100 }, script: [mark(drop('S1', 'S1', '')), DONE],
+  idle: true, turns: 2, filler: 'x'.repeat(400), curation: { archive: false, protectTailTokens: 100 }, script: [mark(drop('S1', 'S1', '')), DONE],
 }, async (host) => {
   await host.curate()
-  assert.match(lastText(host.model.calls[0]), /本次不存档，被标记内容的原文仍在会话记录中/)
-  assert.equal((await host.lastRecord()).rounds[0].applied.length, 1)
+  assert.match(lastText(host.model.calls[0]), like(INSTRUCTION.unarchived))
+  const { rounds, before, after } = await host.lastRecord()
+  assert.equal(rounds[0].applied.length, 1)
+  assert.ok(after < before)
 }))
 
-test('a small output limit is enough for the room', on({ idle: true, turns: 2, windows: { fake: 14_800 }, curation: { maxOutputTokens: 4096, safetyMarginTokens: 0 }, script: [DONE, DONE] }, async (host) => {
+test('a small output limit is enough for the room', on({ idle: true, turns: 2, windows: { fake: 18_000 }, curation: { maxOutputTokens: 4096, safetyMarginTokens: 0 }, script: [DONE, DONE] }, async (host) => {
   await host.curate()
+  const { initialRoom, end } = (await host.lastRecord()).rounds[0]
+  assert.ok(initialRoom >= 4096 && initialRoom < 8192, String(initialRoom))
+  assert.equal(end, 'done')
   assert.equal(host.model.calls.length, 2)
 }))
 
@@ -703,7 +781,7 @@ test('a command that is no object does not swallow the ones after it', on({ idle
 
 test('without extra tail the latest question stays but the last answer can be curated', on({ idle: true, turns: 2, curation: { protectTailTokens: 0 }, script: [mark(drop('S2', 'S2', 'answered')), DONE] }, async (host) => {
   await host.curate()
-  assert.match(lastText(host.model.calls[0]), /标有 \[受保护\] 的消息（[^）]+）不能标记[^]*\n— +seq \d+ .* \[受保护\]/)
+  assert.match(lastText(host.model.calls[0]), new RegExp(`${like(INSTRUCTION.protected).source}[^]*\n— +seq \\d+ .* \\[protected\\]`))
   assert.match(JSON.stringify(host.messages()), /问题 2：ORIGINAL-2/)
   assert.doesNotMatch(JSON.stringify(host.messages()), /回答 2：ORIGINAL-2/)
 }))

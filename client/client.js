@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const PACKAGE = '@kirkchinese/dsh-self-curation'
     /** Replacing the package brings a new page at once, but DSH keeps the other half until it restarts. */
-    const VERSION = '1.0.0-rc.7'
+    const VERSION = '1.0.0-rc.8'
     const ROW_ID = 'self-curation-engine'
     const TAB_ID = PACKAGE
     const TAB_KIND = 'self-curation'
@@ -252,18 +252,18 @@ window.__ModuleLoader__.load({
           chosen: ['只整理我打开的对话', '在对话里点输入框旁的「整理」，打开面板顶部的开关。也可以输入 /curate on。'],
           none: ['关闭', '所有对话都不整理，手动也不行。压缩交给 DSH，存档点还能用。'],
         },
-        languages: ['跟随对话', '中文', '英文'], times: '次', rounds: '轮',
+        times: '次', rounds: '轮',
         fields: {
           conversations: ['自动整理哪些对话'], roomRatio: ['什么时候自动整理'],
-          roomLimitTokens: ['最多给整理留多少空间', '查原文、写概括要用的空间。窗口大时按百分比留得太多，设个上限可以晚一点再整理。'],
+          roomLimitTokens: ['最多给整理留多少空间', '查原文、写概括要用的空间。默认最多留 100K，窗口大的模型因此可以晚一点再整理。不限时按上面的百分比留。'],
           modelRequests: ['模型可以主动整理', '只在开着自动整理的对话里生效。关闭后，新对话不提供申请工具。'],
           idleCuration: ['闲置时先整理', n => `闲置满 ${n} 分钟、上下文又很大时，先整理一次。之后接着聊就不用重读全文；如果不再聊，这次就白花了。`],
           idleRatio: ['上下文到多大才整理', (p, n) => `自动整理线的 ${p}%，约 ${n} token。`],
           idleMinutes: ['闲置多久后整理', '从最后一次请求开始计时。重启后不补做。'],
           requestRatio: ['模型可以从多少开始申请'], roomFull: ['整理空间用完时', '两种方式都保留已做的改动。继续整理会清掉整理时的往来；直接放行会回到对话。'],
           archiveLimitMB: ['存档空间上限', '所有对话共用，0 表示不限。'], model: ['整理用的模型', '默认沿用对话的模型和缓存。'],
-          thresholdTokens: ['固定整理线', '设为 0 时按百分比计算。'], subagents: ['自动整理子智能体对话', '跟随父对话：父对话自动整理时才整理。'], archive: ['存档原文', '关闭后，新原文只保留在对话记录里。'],
-          language: ['整理指令语言'], protectTailTokens: ['另外保留最近多少内容', '最新的提问和还没读过的工具结果默认保留，单条特别长的消息除外。'],
+          thresholdTokens: ['固定整理线', '设为 0 时由百分比和预留上限决定。'], subagents: ['自动整理子智能体对话', '跟随父对话：父对话自动整理时才整理。'], archive: ['存档原文', '关闭后，新原文只保留在对话记录里。'],
+          protectTailTokens: ['另外保留最近多少内容', '最新的提问和还没读过的工具结果默认保留，单条特别长的消息除外。'],
           segmentTokens: ['长对话分段大小', '把过长的一轮对话分成小段，便于单独整理。'], minRoomRatio: ['空间不足时折叠长消息', '剩余空间低于窗口的这个比例，而且不到预留的三分之一时，模型先看首尾，按需读全文。'],
           maxRounds: ['最多整理几轮', '一轮没整理完，先保留已做的改动再继续。'], maxSteps: ['每轮最多请求模型几次'],
           maxRestarts: ['每轮最多腾出几次空间', '空间用完时清除整理过程，保留已做的改动。'], maxOutputTokens: ['每次请求的输出上限'],
@@ -347,18 +347,18 @@ window.__ModuleLoader__.load({
           chosen: ['Only the ones I turn on', 'To turn one on, select Curate next to the message box and use the switch at the top of the panel, or type /curate on.'],
           none: ['Off', 'No conversation is curated, not even by hand. Compaction is left to DSH; checkpoints still work.'],
         },
-        languages: ['Follow conversation', '中文', 'English'], times: 'times', rounds: 'rounds',
+        times: 'times', rounds: 'rounds',
         fields: {
           conversations: ['Curate automatically'], roomRatio: ['When to curate automatically'],
-          roomLimitTokens: ['Most space to keep for curation', 'For looking up originals and writing summaries. In a large window the percentage keeps more than that takes; with a limit, curation can start later.'],
+          roomLimitTokens: ['Most space to keep for curation', 'For looking up originals and writing summaries. At most 100K by default, so that curation starts later in large windows. Without a limit, the percentage above decides.'],
           modelRequests: ['Let the model request curation', 'Only in conversations with automatic curation on. Turn this off to omit the tool from new conversations.'],
           idleCuration: ['Curate while idle', n => `After ${n} minutes of inactivity, curate a large context once. That saves rereading the full conversation when you return. If you don’t return, the extra call is wasted.`],
           idleRatio: ['Minimum context size', (p, n) => `${p}% of the automatic threshold, about ${n} tokens.`],
           idleMinutes: ['Idle delay', 'Measured from the last request. Missed runs are not made up after a restart.'],
           requestRatio: ['When the model can ask'], roomFull: ['When curation space runs out', 'Both keep changes. Continue clears the working dialogue; return goes straight back to chat.'],
           archiveLimitMB: ['Archive limit', 'Shared across conversations. Set to 0 for no limit.'], model: ['Curation model', 'Use the same model by default to reuse cached context.'],
-          thresholdTokens: ['Fixed trigger', 'Set to 0 to use the percentage.'], subagents: ['Auto-curate subagent conversations', 'Only when the conversation that started them is curated automatically.'], archive: ['Archive originals', 'When off, new originals stay only in the conversation log.'],
-          language: ['Instruction language'], protectTailTokens: ['Extra recent content to keep', 'The latest question and unread tool results are kept by default, except for unusually large messages.'],
+          thresholdTokens: ['Fixed trigger', 'Set to 0 to go by the percentage and the space limit.'], subagents: ['Auto-curate subagent conversations', 'Only when the conversation that started them is curated automatically.'], archive: ['Archive originals', 'When off, new originals stay only in the conversation log.'],
+          protectTailTokens: ['Extra recent content to keep', 'The latest question and unread tool results are kept by default, except for unusually large messages.'],
           segmentTokens: ['Passage size', 'Split long turns into passages the model can curate individually.'], minRoomRatio: ['Fold long messages', 'When less than this share of the window is free, and less than a third of the space kept for curation, show the ends first. The model can read more on demand.'],
           maxRounds: ['Maximum rounds', 'Keep changes between rounds of an unfinished curation.'], maxSteps: ['Model calls per round'],
           maxRestarts: ['Maximum resets per round', 'If space runs out, discard working notes but keep changes.'], maxOutputTokens: ['Output limit per call'],
@@ -912,8 +912,8 @@ window.__ModuleLoader__.load({
     // Percentages are edited the way readers see them. The host stores the
     // *unused* share of the window for roomRatio. The request line is a choice.
     const defaults = {
-      conversations: 'all', roomRatio: 0.35, roomLimitTokens: 0, modelRequests: true, requestRatio: '60', roomFull: 'continue', archiveLimitMB: 1024, model: '', provider: '',
-      thresholdTokens: 0, idleCuration: false, idleRatio: 0.8, idleMinutes: 50, subagents: false, archive: true, language: 'auto',
+      conversations: 'all', roomRatio: 0.35, roomLimitTokens: 100_000, modelRequests: true, requestRatio: '60', roomFull: 'continue', archiveLimitMB: 1024, model: '', provider: '',
+      thresholdTokens: 0, idleCuration: false, idleRatio: 0.8, idleMinutes: 50, subagents: false, archive: true,
       protectTailTokens: 0, segmentTokens: 24000, minRoomRatio: 0.08, maxRounds: 6,
       maxSteps: 16, maxRestarts: 3, maxOutputTokens: 32000, retryGrowthTokens: 32000,
       safetyMarginTokens: 32768, dataDir: '',
@@ -1007,7 +1007,6 @@ window.__ModuleLoader__.load({
           control = h('select', options, choices.map(n => h('option', { key: n, value: n }, n === 0 ? t.unlimited : tokens(n))))
           if (measured.length > 0) hint += t.mostSpace(measured.length, tokens(Math.max(...measured)))
         }
-        else if (key === 'language') control = h('select', options, ['auto', 'zh', 'en'].map((v, i) => h('option', { key: v, value: v }, t.languages[i])))
         else if (key === 'model') {
           control = h(React.Fragment, null,
             h('select', { disabled, value: routed ? 'custom' : 'own', 'aria-label': label, onChange: event => {

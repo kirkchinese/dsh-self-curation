@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { isCompactCheckpointSource } from '@deepseek-ai/dsh-compaction'
 import { originalMessages, ROLE } from './archive.js'
+import { LOCAL } from './local.js'
 import { INDEX, RECALL, reportedSize } from './prompts.js'
 import { nodeText } from './snapshot.js'
 import { blocksText, oneLine, seqRange, spans } from './text.js'
@@ -217,10 +218,10 @@ export function saveCheckpoint(session, { kind = 'user', title = '', notes = '',
   const record = activity(session)
   const number = record.byCommand.get(curationId)?.number ?? (record.points.at(-1)?.number ?? 0) + 1
   const commandId = `${SAVE}${randomUUID()}`
-  const label = oneLine(title || notes || RECALL[lang][kind], 80)
+  const label = oneLine(title || notes || LOCAL[lang].points[kind], 80)
   const args = ` save ${JSON.stringify({ number, title: label, notes, kind, curationId, at: Number(session.seq) })}`
   session.append('command/run', { commandId, name: 'curate', args, source: { kind: 'self-curation' } })
-  session.append('command/done', { commandId, kind: 'success', text: `${RECALL[lang].saved} #${number} · ${label}` })
+  session.append('command/done', { commandId, kind: 'success', text: `${LOCAL[lang].saved} #${number} · ${label}` })
   return activity(session).byNumber.get(number)
 }
 
@@ -274,8 +275,8 @@ export function lineRange(lines, length) {
 }
 
 /** @param {{length: number, at: (index: number) => string}} rows - indexed lazily for long checkpoint directories. */
-export function page(header, rows, lines, lang, numbered = false, limit = PAGE_BYTES, failed) {
-  const t = RECALL[lang]
+export function page(header, rows, lines, numbered = false, limit = PAGE_BYTES, failed) {
+  const t = RECALL
   const range = lineRange(lines, rows.length)
   if (!range) {
     failed?.()
@@ -340,10 +341,11 @@ function around(row, column) {
 }
 
 /** What a message is, in front of its lines. */
-function heading(session, { seq, message }, lang, lines, found) {
-  const t = RECALL[lang]
+function heading(session, { seq, message }, lines, found) {
+  const t = RECALL
   const place = session.surface.nodes.includes(seq) ? t.live : t.moved
-  return [`seq ${seq}`, ROLE[lang][roleOf(message)], stamp(session.eventAt(seq).time), t.lines(lines), found && t.found(found), place].filter(Boolean).join(' · ')
+  const images = message.content.filter(block => block.type === 'image').length
+  return [`seq ${seq}`, ROLE[roleOf(message)], stamp(session.eventAt(seq).time), t.lines(lines), images > 0 && t.media(images), found && t.found(found), place].filter(Boolean).join(' · ')
 }
 
 /**
@@ -351,8 +353,8 @@ function heading(session, { seq, message }, lang, lines, found) {
  * What was found and what was not is said first, so that nobody reads on to be sure.
  * @param {Set<number>} [visible] - during a curation, the messages the model has in front of it: they are searched too, but only pointed at.
  */
-export function findText(session, query, lang, visible, scope = {}, limit = PAGE_BYTES) {
-  const t = RECALL[lang]
+export function findText(session, query, visible, scope = {}, limit = PAGE_BYTES) {
+  const t = RECALL
   if (typeof query !== 'string' || !query.replaceAll('|', '').trim()) return t.none
   if (query.length > 4096) return t.longQuery(4096)
   const live = new Set(session.surface.nodes)
@@ -374,7 +376,7 @@ export function findText(session, query, lang, visible, scope = {}, limit = PAGE
   const sum = lines => [...lines.values()].reduce((total, { size }) => total + size, 0)
   const { lines: all, absent } = look(seq => visible || !live.has(seq))
   if (!all.size) return visible ? t.none : t.noRemoved(sum(look(seq => live.has(seq)).lines))
-  const { separator } = INDEX[lang]
+  const { separator } = INDEX
   const inSight = new Map([...all].filter(([seq]) => visible?.has(seq)))
   const lines = new Map([...all].filter(([seq]) => !inSight.has(seq)))
   const bytes = Buffer.byteLength
@@ -387,13 +389,13 @@ export function findText(session, query, lang, visible, scope = {}, limit = PAGE
     if ((forPlaces -= bytes(place) + 3) < 0 && places.length) break
     places.unshift(place)
   }
-  const elsewhere = places.join(lang === 'en' ? '; ' : '；')
+  const elsewhere = places.join('; ')
   if (!lines.size) return t.noRemoved(sum(inSight), elsewhere)
   const total = sum(lines)
   const head = shown => [
     t.earlier, shown === total ? t.allFound(total) : t.someFound(total, shown), absent.length > 0 && t.absentWords(oneLine(absent.join(separator), 200)),
     inSight.size > 0 && t.inSight(sum(inSight), elsewhere),
-  ].filter(Boolean).join(lang === 'en' ? ' ' : '')
+  ].filter(Boolean).join(' ')
 
   // The latest messages first in case not all of them fit, and no message takes the place of all others.
   const each = lines.size > 1 ? 10 : FOUND_LINES
@@ -403,7 +405,7 @@ export function findText(session, query, lang, visible, scope = {}, limit = PAGE
   for (const [seq, found] of [...lines].sort(([a], [b]) => b - a)) {
     if (shown >= FOUND_LINES || left <= 0) break
     const rows = textOf(seq).split('\n')
-    const block = [heading(session, { seq, message: session.deriveEventMessage(session.eventAt(seq)) }, lang, rows.length, found.size)]
+    const block = [heading(session, { seq, message: session.deriveEventMessage(session.eventAt(seq)) }, rows.length, found.size)]
     left -= bytes(block[0]) + 1
     for (const [number, column] of [...found].slice(0, Math.min(each, FOUND_LINES - shown))) {
       const row = `${number} | ${around(rows[number - 1], column)}`
@@ -418,12 +420,12 @@ export function findText(session, query, lang, visible, scope = {}, limit = PAGE
 }
 
 /** A point's directory lists only its interval. Hidden commands and intermediate summaries never count as originals. */
-export function pointEntry(session, row, lang = 'zh') {
+export function pointEntry(session, row) {
   const { seq, end, role } = row
   const event = session.eventAt(seq)
   const message = session.deriveEventMessage(event)
   const preview = role === 'tool' ? toolSummary(row) : oneLine(blocksText(message.content), 100)
-  const label = role === 'tool' ? INDEX[lang].tools : speaker(message, lang)
+  const label = role === 'tool' ? INDEX.tools : speaker(message)
   return { seq, end, time: event.time, role, label, preview }
 }
 
@@ -437,7 +439,7 @@ export function pointList(session, offset = 0) {
   return {
     points: points.slice(Math.max(0, end - 30), end).reverse().map(p => ({
       number: p.number, time: p.time, commandId: p.commandId, kind: p.kind, title: p.title, opening: p.opening,
-      bytes: p.bytes, count: p.end - p.first, facts: { zh: factLine(p, 'zh'), en: factLine(p, 'en') },
+      bytes: p.bytes, count: p.end - p.first, facts: { zh: factLine(p, LOCAL.zh), en: factLine(p, LOCAL.en) },
     })),
     more: end > 30,
   }
@@ -447,7 +449,7 @@ export function pointList(session, offset = 0) {
 export function originalPage(session, { number, seq, lang, start, offset }) {
   const record = activity(session)
   const point = record.byNumber.get(number)
-  if (!point && seq === undefined) throw new Error(RECALL[lang].missing)
+  if (!point && seq === undefined) throw new Error(LOCAL[lang].missing)
   const entries = point ? undefined : originals(session, seq)
   const count = point ? point.end - point.first : entries.length
   const messages = []
@@ -465,7 +467,7 @@ export function originalPage(session, { number, seq, lang, start, offset }) {
       left -= bytes
       end += char.length
     }
-    messages.push({ seq: id, time: event.time, label: speaker(message, lang), text: body.slice(offset, end) })
+    messages.push({ seq: id, time: event.time, label: speaker(message, LOCAL[lang]), text: body.slice(offset, end) })
     if (end < body.length) { offset = end; break }
     start++; offset = 0
   }
@@ -475,25 +477,24 @@ export function originalPage(session, { number, seq, lang, start, offset }) {
 /**
  * @param {any} session - the calling agent's session, never a model-supplied id.
  * @param {RecallInput} [args] - recall_context arguments.
- * @param {'zh'|'en'} [lang] - language of the labels.
  * @param {Set<number>} [visible] - during a curation, the messages the model has in front of it.
  * @param {() => void} [failed] - told that the arguments name nothing.
  * @param {number} [limit] - bytes of a page.
  * @returns {string} a bounded page of text, with a continuation when needed.
  */
-export function recall(session, args = {}, lang = 'zh', visible, failed, limit = PAGE_BYTES) {
-  const t = RECALL[lang]
+export function recall(session, args = {}, visible, failed, limit = PAGE_BYTES) {
+  const t = RECALL
   const { checkpoint, find, seq, lines } = args
-  const show = (header, rows, numbered = false) => page(header, rows, lines, lang, numbered, limit, failed)
+  const show = (header, rows, numbered = false) => page(header, rows, lines, numbered, limit, failed)
   if (find !== undefined) {
-    const result = findText(session, find, lang, visible, args, limit)
+    const result = findText(session, find, visible, args, limit)
     if (result === t.missing || result === t.absent || !find?.trim?.() || find.length > 4096) failed?.()
     return result
   }
   if (seq !== undefined) {
     const entries = originals(session, seq)
     if (!entries.length) { failed?.(); return t.absent }
-    const head = (entry, n) => heading(session, entry, lang, n)
+    const head = (entry, n) => heading(session, entry, n)
     if (entries.length === 1) {
       const rows = originalText(entries[0].message).split('\n')
       return show(`${t.earlier}\n${head(entries[0], rows.length)}`, rows, true)
@@ -505,7 +506,7 @@ export function recall(session, args = {}, lang = 'zh', visible, failed, limit =
   }
   const record = activity(session)
   const label = p => {
-    return [`#${p.number}`, stamp(p.time), p.title ?? t[p.kind], !p.title && p.opening, sizeLabel(p.bytes), factLine(p, lang)].filter(Boolean).join(' · ')
+    return [`#${p.number}`, stamp(p.time), p.title ?? t[p.kind], !p.title && p.opening, sizeLabel(p.bytes), factLine(p)].filter(Boolean).join(' · ')
   }
   if (checkpoint !== undefined) {
     const point = record.byNumber.get(checkpoint)
@@ -515,7 +516,7 @@ export function recall(session, args = {}, lang = 'zh', visible, failed, limit =
       length: intro.length + point.outline.length,
       at(index) {
         if (index < intro.length) return intro[index]
-        const entry = pointEntry(session, point.outline[index - intro.length], lang)
+        const entry = pointEntry(session, point.outline[index - intro.length])
         const range = seqRange(entry.seq, entry.end)
         return `seq ${range} · ${entry.label} · ${entry.preview}`
       },

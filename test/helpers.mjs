@@ -136,3 +136,13 @@ export const DEFAULT_CONFIG = {
   maxRestarts: 3,
   testRoomTokens: 0,
 }
+
+/** Stands for a part that varies in a text given to {@link like}: a time, a size, a name. */
+export const ANY = '\u0001'
+/**
+ * A pattern for one of the texts in prompts.js, so that tests check which text was sent and not how it is worded.
+ * @param {string} text - the text, made with ANY where a part varies: `like(ROOM.renoted(ANY, 12))`.
+ * @param {string} [flags] - of the pattern.
+ * @returns {RegExp} it.
+ */
+export const like = (text, flags) => new RegExp(text.split(ANY).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^\\n]*?'), flags)

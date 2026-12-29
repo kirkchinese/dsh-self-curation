@@ -47,7 +47,7 @@ export const personSays = value => createUserMessage({ content: text(value), sou
  * @param {string} [input.root] - reuse the directory of an earlier host.
  * @param {string} [input.resume] - open this stored session instead of making one.
  */
-export async function makeHost({ script = [], repeat = false, curation = {}, turns = 8, idle = false, meta = {}, filler = 'x'.repeat(2000), system = 'You are a test agent.', count, windows = {}, root, resume } = {}) {
+export async function makeHost({ script = [], repeat = false, curation = {}, turns = 8, idle = false, meta = {}, filler = `${'x'.repeat(1989)} 请用中文回答这个问题`, system = 'You are a test agent.', count, windows = {}, root, resume } = {}) {
   root ??= await mkdtemp(join(tmpdir(), 'self-curation-host-'))
   const ctx = new Context()
   const mounted = []
@@ -104,7 +104,7 @@ export async function makeHost({ script = [], repeat = false, curation = {}, tur
   await mount(Agents)
   await mount({ name: imageOffload.name, inject: imageOffload.inject, apply: imageOffload.apply })
   const plugin = await mount(ObservedEngine, {
-    curation: { protectTailTokens: 500, segmentTokens: 1000, thresholdTokens: 7000, language: 'zh', dataDir: join(root, 'curation'), ...curation },
+    curation: { protectTailTokens: 500, segmentTokens: 1000, thresholdTokens: 7000, dataDir: join(root, 'curation'), ...curation },
   })
   engine.ctx.logger.warn = message => warnings.push(String(message))
 

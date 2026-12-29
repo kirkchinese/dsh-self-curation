@@ -2,10 +2,10 @@
  * Thresholds of the curation room for one model route.
  *
  * The room is the space the curation dialogue can use beyond the current
- * context. By default the plugin keeps `roomRatio` of the window free for it:
- * 35% of a 1M window is about 367K, so curation starts near 682K. Real
- * curations needed 10K to 42K, whatever the window, so a limit in tokens can
- * let a large window fill up further.
+ * context. The plugin keeps `roomRatio` of the window free for it, 35% by
+ * default, but at most `roomLimitTokens`. Real curations needed 10K to 42K,
+ * whatever the window, so with the default of 100K only windows below about
+ * 286K go by the ratio.
  * @module policy
  */
 

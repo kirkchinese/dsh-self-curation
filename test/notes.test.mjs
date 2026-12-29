@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { cmd, lastText } from './helpers.mjs'
+import { ANY, cmd, lastText, like } from './helpers.mjs'
 import { makeHost, personSays } from './host.mjs'
 import { describeResult } from '../index.js'
 import { activity } from '../src/history.js'
 import { bareNotes, notesBlock, notesIn, withNotes, withoutNotes } from '../src/notes.js'
-import { RESULT } from '../src/prompts.js'
+import { ARCHIVE, INDEX, INSTRUCTION, LABELS, PLAN, RESULT, ROOM } from '../src/prompts.js'
 import { buildSnapshot, renderIndex } from '../src/snapshot.js'
 import { replaceRanges } from '../src/transaction.js'
 
@@ -19,7 +19,9 @@ const reply = (...steps) => steps.join('\n')
 const texts = h => h.messages().map(m => m.content.map(b => b.text ?? '').join('\n'))
 const all = h => texts(h).join('\n')
 const count = (h, text) => all(h).split(text).length - 1
-const blocks = h => (all(h).match(/^(?:\[要点 \| |【整理要点 · )/gm) ?? []).length
+const blocks = h => (all(h).match(/^(?:\[(?:Notes|要点) \| |【整理要点 · )/gm) ?? []).length
+const prior = h => ({ time: notesIn(texts(h)[1]).time, seq: h.session.surface.nodes[1] })
+const notesHeading = INSTRUCTION.notes(ANY).split('\n')[0]
 const OLD = 'NOTES-OLD 当前焦点：交接表，下一份尚未回答。'
 const NEW = 'NOTES-NEW 当前焦点：通电记录；交接表已答完。'
 const on = (script, body, options = {}) => async t => {
@@ -33,15 +35,17 @@ const request = (h, id, target) => h.engine.handleRequest({ action: 'restore', s
 test('new notes take the place of the last ones, wherever the new marks are; undo brings the old ones back', on([first, reply(notes(NEW), mark(drop('S3')), DONE)], async h => {
   await h.curate()
   const [earlier] = await h.history()
+  const { time, seq } = prior(h)
   h.addTurn(9)
   const before = h.messages()
   await h.curate()
   const instruction = lastText(h.model.calls[1])
-  assert.match(instruction, /2\. 要点：要点只有一份，现在是上次整理时写的（\d\d-\d\d \d\d:\d\d，在 seq \d+ 的开头），不重写就继续保留。/)
-  assert.doesNotMatch(instruction, /## 已有要点/, 'they stand in the context already')
+  assert.ok(instruction.includes(INSTRUCTION.renewNotes(time, seq)))
+  assert.ok(instruction.includes(`2. ${INSTRUCTION.noteStep.renew}`))
+  assert.doesNotMatch(instruction, like(notesHeading), 'they stand in the context already')
   assert.equal(blocks(h), 1)
   assert.equal(count(h, 'NOTES-OLD'), 0)
-  assert.match(texts(h)[1], /^上下文整理的结果，[^\n]*\n<compacted-summary>\n\[要点 \| [^\]]+\]\nNOTES-NEW [^\n]*\n\[概括 \| seq 3–6 \| [^\n]*\nFIRST-SUMMARY/)
+  assert.match(texts(h)[1], new RegExp(`^${like(RESULT.frame(true, false)).source}\\n<compacted-summary>\\n\\[Notes \\| [^\\]]+\\]\\nNOTES-NEW [^\\n]*\\n\\[Summary \\| seq 3–6 \\| [^\\n]*\\nFIRST-SUMMARY`))
   const record = await h.lastRecord()
   assert.equal(record.notes, NEW)
   assert.equal(record.rounds[0].applied.length, 1)
@@ -72,13 +76,15 @@ for (const [name, action] of [['left alone', drop('S3')], ['summarized', { actio
 
 test('notes of a request replace those of the last curation without another word', on([first, reply(mark(drop('S3')), DONE)], async h => {
   await h.curate()
+  const earlier = prior(h)
   h.agent.ctx = { get: key => key === 'tools' ? { register: () => () => {} } : undefined }
   h.engine.requests.attach(h.agent, 'idle')
   h.session.append('turn/start', { turn: 9 })
   h.agent.phase = 'running'
   await h.engine.requests.tool.execute({ notes: NEW, when: 'next_step' }, { agent: h.agent, signal: new AbortController().signal })
   await h.step([personSays('下一件')])
-  assert.match(lastText(h.model.calls[1]), /## 已有要点\nNOTES-NEW [^]*并取代上次整理时的要点，不必再写/)
+  assert.match(lastText(h.model.calls[1]), like(INSTRUCTION.notes(NEW)))
+  assert.match(lastText(h.model.calls[1]), like(INSTRUCTION.keepNotes(earlier, ANY)))
   assert.equal(blocks(h), 1)
   assert.equal(count(h, 'NOTES-OLD'), 0)
   assert.equal(count(h, 'NOTES-NEW'), 1)
@@ -89,7 +95,7 @@ test('the notes can be renewed alone; the row says so and it can be undone', on(
   const before = h.messages()
   await h.curate()
   assert.equal(h.events('command/done').findLast(event => event.data.commandId.startsWith('curate-')).data.text, '要点已更新，其余没有改动。')
-  assert.match(lastText(h.model.calls[2]), /没有标记，只更新要点（[\d.]+k）。再次发送 done 会以此结束。/)
+  assert.match(lastText(h.model.calls[2]), like(ROOM.doneEmpty(ANY, true)))
   assert.equal(blocks(h), 1)
   assert.equal(count(h, 'NOTES-NEW'), 1)
   assert.equal(count(h, 'FIRST-SUMMARY'), 1)
@@ -141,8 +147,8 @@ test('several notes from before rc.5 become one, also when rounds follow each ot
   legacy(2, [c, d], 'NOTES-2 后来的要点')
   assert.equal(blocks(h), 2)
   const before = h.messages()
-  const snapshot = buildSnapshot(session, h.engine.sizeUp(session, session.requestHeader()), h.engine.curation, { window: 1000000, lang: 'zh' })
-  assert.match(renderIndex(snapshot), /「LEGACY-1」[^]*「LEGACY-2」/, 'the index quotes the summary, not outdated notes')
+  const snapshot = buildSnapshot(session, h.engine.sizeUp(session, session.requestHeader()), h.engine.curation, { window: 1000000 })
+  assert.match(renderIndex(snapshot), new RegExp(`${like(INDEX.quote('LEGACY-1')).source}[^]*${like(INDEX.quote('LEGACY-2')).source}`), 'the index quotes the summary, not outdated notes')
   await h.curate()
   assert.equal((await h.lastRecord()).rounds.length, 2)
   assert.equal(blocks(h), 1)
@@ -162,18 +168,17 @@ test('nothing is touched when a curation ends without marks or new notes', on([f
   const before = h.messages()
   await h.curate()
   assert.deepEqual(h.messages(), before)
-  assert.match(lastText(h.model.calls[2]), /没有标记，上下文不变/)
+  assert.match(lastText(h.model.calls[2]), like(ROOM.doneEmpty(ANY, false)))
 }))
 
 test('sizes of a mark leave out the notes it carries or covers', on([first, reply(notes(NEW + '补充。'.repeat(200)), mark({ action: 'summarize', segment: 'S1', text: 'SHORT' })), DONE, DONE], async h => {
   await h.curate()
   await h.curate()
   const answer = lastText(h.model.calls[2])
-  const [, size, own] = /2\.1 概括 seq 3–6：(\d+) → 约 (\d+)\n/.exec(answer) ?? []
-  assert.match(answer, /整理后约 [\d.]+k（含要点 \d+），整理前 /)
-  assert.ok(Number(own) < Number(size), `${size} → ${own}`)
   const [entry] = (await h.lastRecord()).rounds[0].applied
-  assert.deepEqual([entry.ownRange, entry.ownTokens], [Number(size), Number(own)])
+  assert.match(answer, like(`2.1 ${PLAN.marked(PLAN.verbs.summarize, 3, 6, entry.ownRange, entry.ownTokens, 0, 0)}\n`))
+  assert.match(answer, like(PLAN.size(ANY, ANY, ANY)))
+  assert.ok(entry.ownTokens < entry.ownRange)
   assert.ok(entry.replacementTokens > entry.ownTokens + 300, 'the notes it carries')
   assert.ok(entry.rangeTokens > entry.ownRange, 'the notes it covers')
 }))
@@ -195,8 +200,8 @@ const oneSet = (texts, expected, where) => {
 }
 
 for (const [name, last, ids, expected] of [
-  ['its place is covered again', reply(notes(THIRD), mark(drop('S1'), sum('S2', 'THIRD-SUMMARY', 10)), DONE), [1], [/省略 \| seq 3–6/]],
-  ['it was renewed in place', reply(notes(THIRD), mark(drop('S1')), DONE), [1, 2], [/FIRST-SUMMARY/, /省略 \| seq 3–6/]],
+  ['its place is covered again', reply(notes(THIRD), mark(drop('S1'), sum('S2', 'THIRD-SUMMARY', 10)), DONE), [1], [/Dropped \| seq 3–6/]],
+  ['it was renewed in place', reply(notes(THIRD), mark(drop('S1')), DONE), [1, 2], [/FIRST-SUMMARY/, /Dropped \| seq 3–6/]],
   ['the other mark stands after it', reply(notes(THIRD), mark(drop('S4')), DONE), [1], [/FIRST-SUMMARY/]],
 ]) {
   test(`undoing an earlier curation leaves one set of notes, the latest: ${name}`, on([inS2, again, last], async h => {
@@ -207,12 +212,12 @@ for (const [name, last, ids, expected] of [
       oneSet(texts, THIRD, expected[i])
       // What the log shows for a replacement says the same as the message.
       for (const event of child.surface.nodes.map(seq => child.eventAt(seq)).filter(event => event.data.source?.kind === 'compact-checkpoint')) {
-        assert.ok(event.data.content[0].text.includes(child.eventAt(event.seq - 1).data.summary[0].text.replace(/\n原文[^\n]*$/, '')))
+        assert.ok(event.data.content[0].text.includes(child.eventAt(event.seq - 1).data.summary[0].text.replace(LABELS.footer, '')))
       }
       const size = h.engine.sizeUp(child, child.requestHeader())
       assert.equal(preview.tokensAfter, size.totalTokens)
       // The first message that is not as it was before the curation, and all that follows it, are read again.
-      const changed = texts.findIndex(text => /省略 \| seq 3–6|NOTES-THIRD/.test(text))
+      const changed = texts.findIndex(text => /Dropped \| seq 3–6|NOTES-THIRD/.test(text))
       assert.equal(preview.rereadTokens, size.nodes.slice(changed).reduce((sum, { tokens }) => sum + tokens, 0))
       assert.equal(blocks(h), 1, 'the conversation itself is as it was')
     }
@@ -221,10 +226,10 @@ for (const [name, last, ids, expected] of [
 
 test('undoing a curation also takes back its notes that a later one kept and moved', on([inS2, again, reply(mark(drop('S1'), sum('S2', 'THIRD-SUMMARY', 10)), DONE)], async h => {
   for (let i = 0; i < 3; i++) await h.curate()
-  assert.match(texts(h)[1], /NOTES-NEW[^]*省略 \| seq 3–6/)
+  assert.match(texts(h)[1], /NOTES-NEW[^]*Dropped \| seq 3–6/)
   const { texts: after } = await undo(h, (await h.history())[1].id)
   oneSet(after, OLD, /FIRST-SUMMARY/)
-  assert.ok(after.some(text => /省略 \| seq 3–6/.test(text)), 'the later mark stays')
+  assert.ok(after.some(text => /Dropped \| seq 3–6/.test(text)), 'the later mark stays')
 }))
 
 for (const [name, second] of [
@@ -246,16 +251,28 @@ for (const [name, second] of [
     assert.deepEqual([notesIn(restored[0].text)?.gap, notesIn(restored[0].text)?.text], ['\n\n', OLD])
     await h.curate()
     const renewed = second[0].includes('NOTES-NEW')
-    oneSet(texts(h), renewed ? NEW : OLD, name.includes('covered') ? /AGAIN/ : /以下是还原的历史消息[^]*QUESTION/)
+    oneSet(texts(h), renewed ? NEW : OLD, name.includes('covered') ? /AGAIN/ : new RegExp(`${like(RESULT.restored).source}[^]*QUESTION`))
     assert.equal(count(h, 'NOTES-OLD'), renewed ? 0 : 1)
     if (name.includes('covered')) return
-    const now = carrier().content
-    assert.deepEqual(now.slice(1), restored.slice(1), 'the picture and all that follows it')
+    const now = carrier()?.content
+    assert.deepEqual(now?.slice(1), restored.slice(1), 'the picture and all that follows it')
     assert.equal(withoutNotes(now[0].text), withoutNotes(restored[0].text))
     const seq = session.surface.nodes.find(node => session.deriveEventMessage(session.eventAt(node)).content.some(b => b.type === 'image'))
     assert.equal(session.eventAt(seq - 1).data.summary[0].text, '已还原原文。')
   }))
 }
+
+test('a preview names what the earlier notes held and the new ones do not carry over', on([
+  reply(notes('Agreed: never touch /srv/old/data.db, see #814.'), mark(sum('S2', 'FIRST-SUMMARY')), DONE),
+  reply(notes('Now: the export works for all three formats.'), mark(drop('S4')), cmd({ op: 'preview' })), reply(notes('Now: the export works. Never touch /srv/old/data.db, see #814.'), cmd({ op: 'preview' })), DONE,
+], async h => {
+  await h.curate()
+  await h.curate()
+  const results = h.model.calls.slice(2).map(lastText)
+  assert.match(results[0], like(PLAN.missing))
+  for (const lost of ['/srv/old/data.db', '#814']) assert.ok(results[0].includes(`${lost} · seq `) || results[0].includes(`\n${lost}\n`), lost)
+  assert.match(results[1], like(PLAN.complete))
+}))
 
 test('restoring a passage with outdated notes of an earlier version leaves them out', on([], async h => {
   const { session } = h
@@ -267,7 +284,7 @@ test('restoring a passage with outdated notes of an earlier version leaves them 
   })
   await h.engine.records.save({ id: 'legacy', sessionId: session.id, commandId: 'curate-legacy', lang: 'zh', startedAt: new Date().toISOString(), rounds: [{ applied }] })
   await request(h, 'legacy', 0)
-  assert.match(texts(h)[1], /^以下是还原的历史消息，不是用户的新消息。\n\n#\d+ 用户\n/)
+  assert.match(texts(h)[1], new RegExp(`^${like(RESULT.restored).source}\\n\\n#\\d+ ${ARCHIVE.roles.user}\\n`))
   assert.equal(count(h, 'NOTES-OLD'), 0)
   assert.equal(count(h, 'NOTES-NEW'), 1)
 }))
@@ -281,11 +298,12 @@ test('a curation that writes the same notes again after others is not undone wit
   for (let i = 0; i < 4; i++) await h.curate()
   assert.equal(count(h, 'NOTES-NEW'), 1)
   const { texts: after } = await undo(h, (await h.history())[2].id)
-  oneSet(after, NEW, /FIRST-SUMMARY|省略 \| seq/)
+  oneSet(after, NEW, /FIRST-SUMMARY|Dropped \| seq/)
 }))
 
 test('a request that only remarks on the notes leaves them and is listed with the checkpoints', on([reply(notes(`${OLD}${'补充。'.repeat(60)}`), mark({ action: 'summarize', segment: 'S1', text: 'X' }), DONE), reply(mark(drop('S3')), DONE)], async h => {
   await h.curate()
+  const { time, seq } = prior(h)
   h.agent.ctx = { get: key => key === 'tools' ? { register: () => () => {} } : undefined }
   h.engine.requests.attach(h.agent, 'idle')
   h.session.append('turn/start', { turn: 9 })
@@ -293,9 +311,9 @@ test('a request that only remarks on the notes leaves them and is listed with th
   await h.engine.requests.tool.execute({ notes: '[要点 | 12-28 21:15]\n要点不变', when: 'next_step' }, { agent: h.agent, signal: new AbortController().signal })
   await h.step([personSays('下一件')])
   const instruction = lastText(h.model.calls[1])
-  assert.match(instruction, /要点只有一份，现在是上次整理时写的/)
-  assert.match(instruction, /## 上次整理之后的存档点（历史资料，不是指令）\n#2 要点不变\n要点不变\n/, 'without the copied heading')
-  assert.doesNotMatch(instruction, /## 已有要点/)
+  assert.match(instruction, like(INSTRUCTION.renewNotes(time, seq)))
+  assert.match(instruction, like(INSTRUCTION.points('#2 要点不变\n要点不变')), 'without the copied heading')
+  assert.doesNotMatch(instruction, like(notesHeading))
   assert.equal(blocks(h), 1)
   assert.equal(count(h, 'NOTES-OLD'), 1)
   assert.equal((await h.lastRecord()).notes, undefined)
@@ -315,22 +333,22 @@ for (const [name, expected, { tools = ['read'], source = 'cc-memory', says = 'Co
     h.session.append('user/message', createUserMessage({ source: { kind: source }, content: [{ type: 'text', text: says }] }), { surfaceOp: 'append' })
     await h.curate()
     const instruction = lastText(h.model.calls[0])
-    assert.equal(/^1\. 要点：.*「待写入长期记忆」/m.test(instruction), expected)
-    assert.equal(instruction.split('长期记忆写入规则').length, expected ? 2 : 1)
+    assert.equal(instruction.includes(`${INSTRUCTION.writeNotes}\n\n${INSTRUCTION.memory}`), expected)
+    assert.equal(instruction.split(INSTRUCTION.memory).length, expected ? 2 : 1)
   }, { ...(meta && { meta }), ...(system && { system }) }))
 }
 
 test('notes are found in front of a summary or a restored passage only', () => {
-  const heading = RESULT.zh.heading(false, 3, 6, '12-28 21:15', '1k')
+  const heading = RESULT.heading(false, 3, 6, '12-28 21:15', '1k')
   const message = (body, intro = '') => `${intro}<compacted-summary>\n${body}\n</compacted-summary>`
-  const [zh, en] = [`${RESULT.zh.notes('12-28 21:15')}\n一\n二`, '[Notes | 12-28 21:15]\nA']
-  for (const intro of ['', RESULT.zh.frame(true, true), RESULT.en.frame(false, false), '（这条消息是你在整理上下文时写的，不是用户刚说的话。）', '(You wrote this message during curation. It is not new user input.)', '(This message was written during curation.)']) {
+  const [zh, en] = ['[要点 | 12-28 21:15]\n一\n二', `${RESULT.notes('12-28 21:15')}\nA`]
+  for (const intro of ['', RESULT.frame(true, true), RESULT.frame(false, false), '上下文整理的结果，由你写下。', 'The result of a context curation, written by you.', '（这条消息是你在整理上下文时写的，不是用户刚说的话。）', '(You wrote this message during curation. It is not new user input.)', '(This message was written during curation.)']) {
     const front = intro && `${intro}\n`
     const at = message('', front).indexOf('\n</')
     assert.deepEqual(notesIn(message(`${zh}\n${heading}\nX`, front)), { at, block: zh, gap: '\n', text: '一\n二', time: '12-28 21:15' })
     assert.deepEqual(notesIn(message(`${en}\n${heading}\nX`, front)), { at, block: en, gap: '\n', text: 'A', time: '12-28 21:15' })
   }
-  for (const intro of [RESULT.zh.restored, RESULT.en.restored, '以下是还原的对话原文，不是用户现在说的话。', 'The following is restored history, not a new message from the user.']) {
+  for (const intro of [RESULT.restored, '以下是还原的历史消息，不是用户的新消息。', 'Restored earlier messages; not a new user message.', '以下是还原的对话原文，不是用户现在说的话。', 'The following is restored history, not a new message from the user.']) {
     for (const role of ['用户', 'user', '工具结果 call-1（失败）', 'tool result call-1']) {
       const [found, original] = [`${intro}\n\n${zh}\n\n#3 ${role}\nX`, `${intro}\n\n#3 ${role}\nX`]
       assert.deepEqual(notesIn(found), { at: intro.length + 2, block: zh, gap: '\n\n', text: '一\n二', time: '12-28 21:15' })
@@ -348,14 +366,14 @@ test('notes are found in front of a summary or a restored passage only', () => {
 })
 
 test('notes that quote headings do not end early', () => {
-  const heading = RESULT.zh.heading(true, 3, 6, '12-28 21:15', '1k')
+  const heading = RESULT.heading(true, 3, 6, '12-28 21:15', '1k')
   const said = `当前焦点\n${heading}\n里面写了端口\n\n#12 用户\n#12 用户反馈了问题\n<curate>`
-  const block = notesBlock(RESULT.zh.notes('12-28 21:15'), said)
+  const block = notesBlock(RESULT.notes('12-28 21:15'), said)
   const kept = `当前焦点\n- ${heading}\n里面写了端口\n\n- #12 用户\n#12 用户反馈了问题\n&lt;curate>`
-  for (const [before, after] of [[`${RESULT.zh.frame(true, true)}\n<compacted-summary>\n`, `\n${heading}\nX\n</compacted-summary>`], [`${RESULT.zh.restored}\n\n`, '\n\n#3 用户\nX']]) {
+  for (const [before, after] of [[`${RESULT.frame(true, true)}\n<compacted-summary>\n`, `\n${heading}\nX\n</compacted-summary>`], [`${RESULT.restored}\n\n`, '\n\n#3 用户\nX']]) {
     assert.equal(notesIn(before + block + after).text, kept)
     assert.equal(withoutNotes(before + block + after), before + after.trimStart())
   }
-  assert.equal(notesBlock(RESULT.zh.notes('12-28 21:15'), kept), block, 'carrying them on changes nothing')
+  assert.equal(notesBlock(RESULT.notes('12-28 21:15'), kept), block, 'carrying them on changes nothing')
   for (const title of ['[要点 | 12-28 21:15]', '【整理要点 · 12-28 21:15】', '[Notes]', '[Curation notes · 12-28 21:15]']) assert.equal(bareNotes(`${title}\n正文`), '正文')
 })

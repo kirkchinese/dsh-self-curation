@@ -32,11 +32,11 @@ import { PAGE_BYTES, activity, page, recall } from './history.js'
 import { blocksText, firstChars, fmtCompact, oneLine, seqRange, textTokens, toolCallsOf } from './text.js'
 
 /** The beginning and the end of a long message, without cut table rows: what is asked for stands in one of them. */
-function excerpt(text, lang) {
+function excerpt(text) {
   if (text.length <= 2000) return text
   const head = text.slice(0, 700).replace(/\n[^\n]{0,200}$/, '')
   const tail = text.slice(-300).replace(/^[^\n]{0,200}\n/, '')
-  return [head, INSTRUCTION[lang].cut(text.length - head.length - tail.length), tail].join('\n')
+  return [head, INSTRUCTION.cut(text.length - head.length - tail.length), tail].join('\n')
 }
 
 const WRITING = new Set(['add', 'capture', 'create', 'record', 'remember', 'save', 'store', 'update', 'write'])
@@ -55,19 +55,20 @@ function hasMemory({ nodes, session }, tools = []) {
 }
 
 /** Collect the snapshot data without changing the cached conversation prefix. */
-function buildInstruction({ plan, view, round, continuation, manual, note, ahead, returnOnFull, archived, useTool, memory, status }) {
-  const { snapshot, policy, newNotes, notesKept, notesTime, carrier, fixedNotes, checkpoints } = plan
-  const { lang, segments, boundary } = snapshot
-  const t = INDEX[lang]
+function buildInstruction({ plan, view, successor, led, automatic, round, continuation, trigger, note, ahead, returnOnFull, archived, useTool, memory, status }) {
+  const { snapshot, policy, newNotes, priorNotes, carrier, fixedNotes, checkpoints } = plan
+  const { segments, boundary } = snapshot
+  const goesOnIn = successor?.window ?? policy.window
   const points = checkpoints.filter(p => p.notes || p.title).map(p => `#${p.number} ${p.title}\n${p.notes || ''}`).join('\n')
   return instruction({
-    lang, status, total: plan.totalBefore, constant: plan.fixedTokens, window: policy.window, incoming: policy.incomingTokens > 0, ahead: excerpt(ahead, lang),
-    auto: policy.threshold, dsh: policy.compactsAt ?? null, next: policy.next, manual, wish: note || undefined,
-    notes: newNotes, earlier: notesKept ? { time: notesTime, seq: carrier.seq } : undefined, fixed: !!fixedNotes, points: points.slice(-16000) || undefined,
+    status, total: plan.totalBefore, constant: plan.fixedTokens, window: policy.window, incoming: policy.incomingTokens > 0, ahead: excerpt(ahead),
+    auto: automatic ? policy.threshold : undefined, fit: plan.totalBefore >= goesOnIn ? goesOnIn : undefined, dsh: policy.compactsAt ?? null, successor, led, trigger, wish: note || undefined,
+    notes: newNotes, earlier: priorNotes?.earlier && carrier ? { time: priorNotes.time, seq: carrier.seq } : undefined, asOf: newNotes && plan.writtenAt ? plan.notesTime : undefined, fixed: !!fixedNotes, points: points.slice(-16000) || undefined,
     again: continuation ? { ...continuation, round } : null, removed: boundary >= 0, memory,
+    images: snapshot.nodes.some(({ locked, message }) => !locked && message?.content.some(({ type }) => type === 'image')),
     originals: plan.canRecall ? 'recall' : archived ? 'archive' : 'log', useTool, returnOnFull,
     segments: segments.length, index: renderIndex(snapshot, view.folded),
-    folded: view.foldedInfo.map(info => t.foldItem(info.seq, fmtCompact(info.tokens))).join(t.separator) || undefined,
+    folded: view.foldedInfo.map(info => INDEX.foldItem(info.seq, fmtCompact(info.tokens))).join(INDEX.separator) || undefined,
   })
 }
 
@@ -150,12 +151,12 @@ function clipResult(text, max, note) {
  */
 function execute(plan, view, command, max, learn, failed, step, number) {
   const { snapshot } = plan
-  const m = ROOM[snapshot.lang]
+  const m = ROOM
   // Three times as much while there is plenty of space: another step costs a pass over the whole context.
   const size = usual => Math.floor(Math.min(usual * 3, Math.max(usual, max / 4), max - 300))
   const lookup = args => {
     const visible = new Set(snapshot.nodes.filter(node => !view.folded.has(node.index)).map(node => node.seq))
-    const result = recall(plan.session, args, snapshot.lang, visible, failed, size(PAGE_BYTES))
+    const result = recall(plan.session, args, visible, failed, size(PAGE_BYTES))
     learn(`recall ${result.slice(0, 200)} ${result.length} ${args.lines ?? ''}`)
     return result
   }
@@ -172,7 +173,7 @@ function execute(plan, view, command, max, learn, failed, step, number) {
       if (!plan.newNotes) learn('notes')
       plan.writeNotes(text)
       const rest = given.slice(text.length)
-      return [before && plan.ownNotes.length !== before ? m.renoted(before, plan.ownNotes.length) : m.noted, rest.trim() && REPLY[snapshot.lang].cut(NOTES_LIMIT, oneLine(rest, 60))].filter(Boolean).join(' ')
+      return [before && plan.ownNotes.length !== before ? m.renoted(before, plan.ownNotes.length) : m.noted, rest.trim() && REPLY.cut(NOTES_LIMIT, oneLine(rest, 60))].filter(Boolean).join(' ')
     }
     case 'view': {
       const show = (startIdx, endIdx) => {
@@ -182,7 +183,7 @@ function execute(plan, view, command, max, learn, failed, step, number) {
       const parts = (Array.isArray(command.segments) ? command.segments : []).map((id) => {
         const segment = snapshot.segmentById.get(String(id).trim().toUpperCase())
         if (segment === undefined) failed()
-        return segment === undefined ? PLAN[snapshot.lang].noSegment(id) : `${segment.id} (seq ${seqRange(segment.span.low, segment.span.high)})${INDEX[snapshot.lang].colon}\n${show(segment.startIdx, segment.endIdx)}`
+        return segment === undefined ? PLAN.noSegment(id) : `${segment.id} (seq ${seqRange(segment.span.low, segment.span.high)})${INDEX.colon}\n${show(segment.startIdx, segment.endIdx)}`
       })
       if (Number.isInteger(command.from_seq)) {
         const toSeq = Number.isInteger(command.to_seq) ? command.to_seq : command.from_seq
@@ -191,13 +192,19 @@ function execute(plan, view, command, max, learn, failed, step, number) {
         parts.push(range === null ? m.notInContext(seqRange(command.from_seq, toSeq)) : show(range.startIdx, range.endIdx))
       }
       if (parts.length === 0) throw new Error(m.viewRange)
-      return page('', parts.join('\n\n').split('\n'), command.lines, snapshot.lang, false, Math.min(PAGE_BYTES, max - 50), failed).replace(/^\n/, '')
+      return page('', parts.join('\n\n').split('\n'), command.lines, false, Math.min(PAGE_BYTES, max - 50), failed).replace(/^\n/, '')
     }
     case 'read': {
       if (!Number.isInteger(command.seq)) throw new Error(m.readSeq)
       const node = nodeBySeq(snapshot, command.seq)
-      if (command.lines != null || node?.seq !== command.seq || node.kind === 'checkpoint' || activity(plan.session).pruned.has(node.seq)) return lookup(command)
+      // An earlier summary stands for its originals, unless it is shown folded: then its own text is what is missing.
+      const folded = node?.kind === 'checkpoint' && view.folded.has(node.index)
+      if (node?.seq !== command.seq || !folded && (command.lines != null || node.kind === 'checkpoint') || activity(plan.session).pruned.has(node.seq)) return lookup(command)
       const text = nodeText(node)
+      if (command.lines != null) {
+        learn(`read ${node.index} lines ${command.lines}`)
+        return page(`seq ${command.seq}`, text.split('\n'), command.lines, true, size(PAGE_BYTES), failed)
+      }
       const from = Number.isInteger(command.from) && command.from > 0 ? command.from : 0
       if (from > 0 && from >= text.length) throw new Error(m.readEnd(command.seq, text.length))
       const to = Math.min(text.length, from + size(READ_CHARS))
@@ -228,13 +235,15 @@ function execute(plan, view, command, max, learn, failed, step, number) {
  * @param {{ window: number, threshold: number, compactsAt: number | null, incomingTokens?: number }} input.policy - thresholds for this round.
  * @param {{ maxSteps: number, maxOutputTokens: number, maxRestarts: number, testRoomTokens: number, roomFull: string }} input.config - curation config.
  * @param {{ provider: string, model: string }} input.route - model that curates.
- * @param {boolean} [input.self] - it is also the model that goes on with the conversation.
+ * @param {{ model: string, window: number, switched: boolean }} [input.successor] - the model that goes on with the conversation, when that is another one; `switched` when `route` has led it until now.
+ * @param {boolean} [input.automatic] - curations of this conversation start by themselves.
  * @param {AbortSignal} input.signal - cancellation of the turn or task the room runs in; the round throws.
  * @param {AbortSignal} [input.stop] - a person ends the curation early; the round returns with its marks.
  * @param {number} input.round - round number.
  * @param {{ reason: string, applied: number, before: number } | null} input.continuation - set from round 2 on.
- * @param {boolean} input.manual - a person asked for it.
+ * @param {'model' | 'manual' | 'pressure' | 'idle'} input.trigger - what started the curation.
  * @param {string} [input.notes] - notes from the model, distinct from the person's request.
+ * @param {number} [input.writtenAt] - when these were written, if that was before the curation.
  * @param {import('./history.js').Checkpoint[]} [input.checkpoints] - checkpoints since the last curation.
  * @param {(notes: string) => void} [input.onNotes] - retain new notes even if this call is interrupted.
  * @param {string} [input.note] - what the person asked for, in their words.
@@ -243,11 +252,10 @@ function execute(plan, view, command, max, learn, failed, step, number) {
  * @param {(progress: object) => void} [input.onProgress] - live progress callback.
  * @returns {Promise<RoundResult>} the outcome; the plan holds every mark made, committed or not.
  */
-export async function runRound({ ctx, session, header, snapshot, view, policy, config, route, self = true, signal, stop, round, continuation, manual, notes, fixedNotes, priorNotes, note, ahead = '', checkpoints = [], onNotes, archiveSample, onProgress }) {
-  const lang = snapshot.lang
-  const m = ROOM[lang]
+export async function runRound({ ctx, session, header, snapshot, view, policy, config, route, successor, automatic = true, signal, stop, round, continuation, trigger, notes, fixedNotes, writtenAt, priorNotes, note, ahead = '', checkpoints = [], onNotes, archiveSample, onProgress }) {
+  const m = ROOM
   const sameRoute = header.config.provider === route.provider && header.config.model === route.model
-  const plan = new CurationPlan({ session, snapshot, policy, self, notes, fixedNotes, priorNotes, checkpoints, archiveSample })
+  const plan = new CurationPlan({ session, snapshot, policy, self: successor === undefined, notes, fixedNotes, writtenAt, priorNotes, checkpoints, archiveSample })
   const returnOnFull = config.roomFull === 'return'
   const requestSignal = stop === undefined ? signal : AbortSignal.any([signal, stop])
   const tools = header.tools === undefined ? undefined : [...header.tools]
@@ -256,7 +264,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
   const minOutput = Math.min(MIN_OUTPUT_TOKENS, config.maxOutputTokens)
 
   const makeInstruction = (left, step) => buildInstruction({
-    plan, view, round, continuation, manual, note, ahead, returnOnFull, archived: archiveSample !== null, useTool, memory,
+    plan, view, successor, led: sameRoute, automatic, round, continuation, trigger, note, ahead, returnOnFull, archived: archiveSample !== null, useTool, memory,
     status: curationLine({ round, step, left, after: plan.projectedTotal(), before: plan.totalBefore }),
   })
   // Two passes: the instruction quotes the room, and the room depends on the instruction's size.
@@ -416,7 +424,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
         result = parsed.reason === 'badCommand' ? m.badCommand : parsed.reason === 'missingClose' ? m.missingClose(parsed.tag) : m.badJson(parsed.error)
       } else if (done && (failures.size || !plan.marks.length && (emptyAskedAt === undefined || emptyAskedAt === steps))) {
         // A second done must come in a later reply, after the model has seen the results.
-        const problems = [...failures].join(INDEX[lang].separator)
+        const problems = [...failures].join(INDEX.separator)
         const total = fmtCompact(plan.totalBefore)
         if (!plan.marks.length) { emptyAskedAt = steps; plan.confirmedEmpty = true }
         result = problems ? m.doneFailed(problems) : m.doneEmpty(total, plan.notesUpdates().length > 0)

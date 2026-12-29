@@ -7,7 +7,8 @@ import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
 import { assertReleasedV4Relationships, restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { replaceRanges } from '../src/transaction.js'
 import { makeHost } from './host.mjs'
-import { cmd } from './helpers.mjs'
+import { ANY, cmd, like } from './helpers.mjs'
+import { ARCHIVE, PLAN, RESULT } from '../src/prompts.js'
 import { activity, recall } from '../src/history.js'
 
 const route = { provider: 'fake', model: 'fake' }
@@ -82,7 +83,7 @@ for (const action of ['add', 'summarize']) {
     assert.doesNotMatch(JSON.stringify(before[1]), /早期约定/)
     await h.curate()
     const record = await h.lastRecord()
-    assert.match(record.rounds[0].transcript.filter(r => r.role === 'results').map(r => r.text).join('\n'), /整理后上下文变大.*再次发送 done 会按此结束/)
+    assert.match(record.rounds[0].transcript.filter(r => r.role === 'results').map(r => r.text).join('\n'), like(`${PLAN.larger(`${ANY} → ${ANY}`)} ${PLAN.confirm}`))
     assert.equal(applied(record).length, 1, JSON.stringify(record.rounds[0].transcript.at(-1)))
     const [change] = applied(record)
     assert.equal(change.action, action)
@@ -100,7 +101,7 @@ for (const action of ['add', 'summarize']) {
     validate(child)
     await request(h, record.id, 0)
     const restored = h.messages()[1].content.map(b => b.text).join('')
-    assert.match(restored, /\[要点 \| .*\]\n本轮进展/)
+    assert.match(restored, /\[Notes \| .*\]\n本轮进展/)
     assert.match(restored, /早期约定/)
     assert.match(restored, /旧日志/)
     assert.equal(restored.includes('ORIGINAL-2'), action === 'summarize')
@@ -200,8 +201,9 @@ test('one mark restores the oldest words and inline images in order, with labels
   const message = events[3].data
   assert.equal(message.role, 'user')
   const body = message.content.map(b => b.text ?? '[image]').join('')
-  assert.match(body, /^.*还原.*不是.*用户/)
-  for (const s of ['用户', '助手', '工具调用', '工具结果', 'ORIGINAL-3', 'read', '{"path":"big.txt"}', '  工具原文\n + \t\n', original]) assert.ok(body.includes(s), s)
+  assert.ok(body.startsWith(RESULT.restored))
+  for (const role of ['user', 'assistant', 'tool']) assert.match(body, new RegExp(`^#\\d+ ${ARCHIVE.roles[role]}(?: |$)`, 'm'))
+  for (const s of [ARCHIVE.call, 'ORIGINAL-3', 'read', '{"path":"big.txt"}', '  工具原文\n + \t\n', original]) assert.ok(body.includes(s), s)
   assert.ok(body.indexOf(original) < body.indexOf('[image]') && body.indexOf('[image]') < body.indexOf('图后还有字。'))
   assert.doesNotMatch(body, /summary-|ORIGINAL-1/)
   assert.deepEqual(message.content.filter(b => b.type === 'image'), [image])
@@ -402,7 +404,7 @@ test('a failed tool call is still a failed one when its passage comes back', asy
   assert.ok(!h.session.surface.nodes.includes(seq))
   const { content } = h.messages().at(-1)
   assert.equal(content.length, 1, 'text that belongs together is one block')
-  assert.match(content[0].text, /工具结果 c1（失败）\nENOENT/)
+  assert.match(content[0].text, like(`${ARCHIVE.roles.tool} c1${ARCHIVE.failed}\nENOENT`))
 })
 
 /** Numbers from a seed, so that a failure can be repeated. */

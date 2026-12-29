@@ -12,7 +12,7 @@ import { lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'n
 import { basename, dirname, join, sep } from 'node:path'
 import { isCompactCheckpointSource } from '@deepseek-ai/dsh-compaction'
 import { nodeText } from './snapshot.js'
-import { ARCHIVE, LABELS, RESULT } from './prompts.js'
+import { ARCHIVE, LABELS } from './prompts.js'
 
 /** Longest text of one archive the panel reads in a request. */
 const READ_LIMIT = 400_000
@@ -22,7 +22,7 @@ export const ARCHIVE_DIR = /^session-[a-f0-9]{16}$/
 const MESSAGE_EVENTS = new Set(['user/message', 'assistant/message', 'tool/result', 'system/message', 'developer/message'])
 
 /** How messages are headed in archives and restored passages. */
-export const ROLE = { zh: ARCHIVE.zh.roles, en: ARCHIVE.en.roles }
+export const ROLE = ARCHIVE.roles
 
 /**
  * Expand checkpoints without a depth cutoff: even a very old thread can be restored.
@@ -73,8 +73,8 @@ function locate(block, attachments) {
 }
 
 /** Render the original messages behind a run of surface nodes. */
-export function renderOriginal(session, nodes, lang = 'zh', attachments = undefined) {
-  const roles = ROLE[lang] ?? ROLE.zh
+export function renderOriginal(session, nodes, attachments = undefined) {
+  const roles = ROLE
   const out = []
   for (const { seq, message } of originalMessages(session, nodes)) {
     const checkpoint = message.role === 'user' && isCompactCheckpointSource(message.source)
@@ -95,8 +95,7 @@ export function renderOriginal(session, nodes, lang = 'zh', attachments = undefi
  * @returns {{ role: string, text: string }[]} the messages; none when the archive was cleared.
  */
 export function archivedMessages(text, name) {
-  const roles = new Map(Object.values(ROLE).flatMap(labels => Object.entries(labels).map(([role, label]) => [label, role])))
-  roles.set(LABELS.oldRole, 'checkpoint')
+  const roles = new Map([...Object.entries(ROLE).map(([role, label]) => [label, role]), ...Object.entries(LABELS.oldRoles)])
   const [first, last] = /seq-(\d+)-(\d+)-/.exec(name).slice(1).map(Number)
   const messages = []
   let seq = first - 1
@@ -170,7 +169,7 @@ export class ArchiveStore {
       const dir = dirname(path)
       const span = ARCHIVE_NAME.exec(basename(path))
       if (span && dirname(dir) === this.dir && ARCHIVE_DIR.test(basename(dir))) {
-        yield { path, nodes: [{ seq }], span: { low: Number(span[1]), high: Number(span[2]) }, lang: footer[1] === RESULT.zh.archive('') ? 'zh' : 'en' }
+        yield { path, nodes: [{ seq }], span: { low: Number(span[1]), high: Number(span[2]) } }
       }
     }
   }
@@ -190,12 +189,11 @@ export class ArchiveStore {
    * @param {any} input.session - the Session.
    * @param {readonly any[]} input.nodes - the range's surface nodes.
    * @param {{ low: number, high: number }} input.span - original seq span, for the file name.
-   * @param {'zh'|'en'} input.lang - label language.
    * @param {(bytes: number) => Promise<boolean>} [input.admit] - whether there is space for this many bytes.
    * @param {string} [missing] - an inherited path validated by references().
    * @returns {Promise<string | undefined>} the file path, or undefined when there is no space.
    */
-  async save({ session, nodes, span, lang, admit }, missing) {
+  async save({ session, nodes, span, admit }, missing) {
     // Concurrent rooms must not spend the same remaining space twice.
     const write = async () => {
       const id = String(session.id)
@@ -205,8 +203,8 @@ export class ArchiveStore {
       const path = missing ?? join(this.sessionDir(id), `seq-${span.low}-${span.high}-${randomBytes(4).toString('hex')}.md`)
       await mkdir(dirname(path), { recursive: true, mode: 0o700 })
       if (!(await lstat(this.dir)).isDirectory() || !(await lstat(dirname(path))).isDirectory()) throw new Error('invalid archive directory')
-      const header = ARCHIVE[lang].header(id, span.low, span.high, new Date().toISOString())
-      const body = renderOriginal(session, nodes, lang, this.ctx?.get?.('attachments'))
+      const header = ARCHIVE.header(id, span.low, span.high, new Date().toISOString())
+      const body = renderOriginal(session, nodes, this.ctx?.get?.('attachments'))
       const text = `${header}\n\n${body}\n`
       const size = Buffer.byteLength(text)
       if (admit !== undefined && !await admit(size)) return undefined

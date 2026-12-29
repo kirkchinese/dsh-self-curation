@@ -64,14 +64,21 @@ export function fmtCompact(tokens) {
   return String(rounded)
 }
 
+/** Characters of other than Latin scripts. */
+export function wideIn(text) {
+  let count = 0
+  for (let index = 0; index < text.length; index += 1) if (text.charCodeAt(index) >= 0x370) count += 1
+  return count
+}
+
 /**
- * Conservative token estimate for text the plugin itself adds: one token per
- * UTF-16 code unit, which over-counts English and roughly matches CJK.
+ * A cautious estimate for text the plugin itself adds: two Latin characters per token, and one of any other
+ * script. No model measured counts more than 0.45 for English and code (see price.js).
  * @param {string} text - any text.
  * @returns {number} estimated tokens.
  */
 export function textTokens(text) {
-  return text.length
+  return Math.ceil((text.length + wideIn(text)) / 2)
 }
 
 /**

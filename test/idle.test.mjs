@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CurationConfig } from '../index.js'
-import { cmd } from './helpers.mjs'
+import { INSTRUCTION } from '../src/prompts.js'
+import { cmd, lastText } from './helpers.mjs'
 import { makeHost } from './host.mjs'
 
 const id = 'session-real'
@@ -43,6 +44,7 @@ test('idle timer is opt-in, volatile, once after 50 minutes and never backfilled
   assert.equal(h.model.calls.length, 2)
   assert.equal((await h.history()).length, 1)
   assert.equal((await h.lastRecord()).trigger, 'idle')
+  assert.ok(lastText(h.model.calls[0]).includes(INSTRUCTION.why.idle))
   assert.equal(h.timers.size, 0)
   await h.engine.onIdle(h.agent)
   assert.equal(h.timers.size, 0)

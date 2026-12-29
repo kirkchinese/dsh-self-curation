@@ -16,7 +16,7 @@ const setup = async t => {
   t.after(() => plugin.dispose())
   const store = new ArchiveStore(join(dir, 'archive'), ctx)
   const session = { id: 's', eventAt: seq => ({ seq, type: 'user/message' }), deriveEventMessage: () => ({ role: 'user', source: { kind: 'user' }, content: [] }) }
-  return { dir, store, attachments: ctx.get('attachments'), input: { session, nodes: [{ seq: 1 }], span: { low: 1, high: 1 }, lang: 'en' } }
+  return { dir, store, attachments: ctx.get('attachments'), input: { session, nodes: [{ seq: 1 }], span: { low: 1, high: 1 } } }
 }
 
 test('originals point to real immutable image and file objects, including extensionless images', async t => {
@@ -50,7 +50,7 @@ test('deeply nested replacements expand only once, including cyclic or duplicate
     eventAt: seq => ({ seq, type: 'user/message', sourceEventSeqs: seq ? [seq, seq - 1] : [] }),
     deriveEventMessage: ({ seq }) => ({ role: 'user', source: { kind: seq ? 'compact-checkpoint' : 'user' }, content: [{ type: 'text', text: seq ? 'summary' : 'original' }] }),
   }
-  assert.equal(renderOriginal(session, [{ seq: 10000 }, { seq: 0 }], 'en'), '#0 user\noriginal')
+  assert.equal(renderOriginal(session, [{ seq: 10000 }, { seq: 0 }]), '#0 user\noriginal')
 })
 
 test('what DSH added on the way, a changed system prompt or set of tools, is archived in full too', () => {
@@ -60,7 +60,7 @@ test('what DSH added on the way, a changed system prompt or set of tools, is arc
   ]
   const session = { eventAt: seq => ({ seq, type: `${messages[seq].role}/message` }), deriveEventMessage: ({ seq }) => messages[seq] }
   const text = renderOriginal(session, [{ seq: 0 }, { seq: 1 }])
-  assert.equal(text, '#0 系统提示\n改用新的回答规则\n\n#1 工具变更\ntool-addition: web_search\ntool-removal: read')
+  assert.equal(text, '#0 system prompt\n改用新的回答规则\n\n#1 tool update\ntool-addition: web_search\ntool-removal: read')
   assert.deepEqual(archivedMessages(text, 'seq-0-1-0123abcd.md').map(message => message.role), ['system', 'developer'])
 })
 

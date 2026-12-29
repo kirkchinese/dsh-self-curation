@@ -14,7 +14,7 @@ Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1). In Plugins → Add plu
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.7`.
+To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.8`.
 
 The first installation needs no restart. Refresh the page, and Curate appears next to the message box.
 
@@ -24,7 +24,7 @@ DSH's own compaction stays available. It takes over when a curation did not work
 
 ## Everyday use
 
-**You don't have to do anything.** Select Curate next to the message box to see two lines. With a window of 1,000,000 tokens, a line with the current usage is added to the conversation at 390K, and from then on the model can ask to curate when a piece of work is done or the topic changes. If it doesn't ask, curation starts by itself before the next step at 650K. Both lines follow your window.
+**You don't have to do anything.** Select Curate next to the message box to see two lines. With Claude and its window of 1,000,000 tokens, a line with the current usage is added to the conversation at about 500K, and from then on the model can ask to curate when a piece of work is done or the topic changes. If it doesn't ask, curation starts by itself before the next step at about 840K. Both lines depend on your model and its window, and come a little earlier on DSH 0.3.
 
 ![One row in the chat, and the panel on the right](panel-en.png)
 
@@ -70,12 +70,12 @@ Select Change settings at the bottom of the panel, then Self-curation under Comp
 | Setting | Default | |
 | --- | --- | --- |
 | Curate automatically | all conversations | Or only the ones you turn on. A conversation's own switch comes first. Off means no conversation is curated, not even by hand; checkpoints and existing recall tools still work. Subagent conversations are not curated automatically unless you turn that on in Advanced |
-| When to curate automatically | 65% | Share of the window, capped by usable space and DSH's compaction threshold |
-| Most space to keep for curation | Unlimited | What looking up originals and writing summaries may take. In a very large window the percentage keeps more than that needs; with a limit, curation starts later. With 100K in a window of 1M it starts at 760K to 900K, depending on how much the model may answer at once and never above DSH's own threshold. Small windows still go by the percentage. The most a real curation has used is 42K, instruction included. The later it starts, the more every step reads |
+| When to curate automatically | 65% | Share of the window, capped by usable space and DSH's compaction threshold. In windows above about 280K the next setting decides |
+| Most space to keep for curation | 100K | What looking up originals and writing summaries may take. The most a real curation has used is 42K, instruction included, so a large window need not keep as much as the percentage says: with 1M, curation starts at 760K to 900K, depending on how much the model may answer at once and never above DSH's own threshold, which on DSH 0.3 is lower, about 730K to 800K. Choose from 80K to 200K, or Unlimited to go by the percentage alone; curation then starts earlier, and every step reads less |
 | Let the model request curation | on | Only in conversations with automatic curation on. Subagents do not get this tool |
 | When the model can ask | 60% | Share of the automatic threshold. Choose 40%, 50%, 60%, 70%, 80%, or Unlimited. With Unlimited, usage is reported from 60% on |
 | Curate while idle | off | At most once after a completed turn with no subagents running, 50 minutes after the last request; change the delay in Advanced. The call is wasted if you never return |
-| Minimum context size | 80% | Share of the automatic threshold for idle curation, e.g. 520K at a 650K threshold. Background jobs do not block it. A restart does not catch up on missed runs |
+| Minimum context size | 80% | Share of the automatic threshold for idle curation, e.g. about 670K at an 840K threshold. Background jobs do not block it. A restart does not catch up on missed runs |
 | When curation space runs out | Continue curating | Clear the working exchanges and continue, or return to the chat at once. Both keep the changes made so far |
 | Archive limit | 1024 MB | For all conversations. When full, the oldest archives no longer in use are removed first; after that no new ones are saved, and curation goes on. The small records needed for restoring are always kept |
 | Curation model | the conversation's own | Another model cannot use the conversation's cache |
@@ -104,10 +104,10 @@ When the model has asked, the plugin checks again at the end of the turn. Curati
 The line holds numbers only, no instructions:
 
 ```text
-[CONTEXT | used=395k/1M (40%) | request_from=390k | auto_at=650k]
+[CONTEXT | used=512k/1M (51%) | request_from=504k | auto_at=840k]
 ```
 
-These are the usage and the window, the size from which the model can ask, and the size at which curation starts by itself. Every text for the model is in [src/prompts.js](https://github.com/kirkchinese/dsh-self-curation/blob/main/src/prompts.js), in Chinese and English side by side.
+These are the usage and the window, the size from which the model can ask, and the size at which curation starts by itself. Every text for the model is in [src/prompts.js](https://github.com/kirkchinese/dsh-self-curation/blob/main/src/prompts.js), in English; the model writes notes and summaries in the language of the conversation.
 
 ## Evaluation
 

@@ -1,7 +1,8 @@
 /** Regression cases from the independent rc.3 audit, using the real DSH log and token meter. */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cmd, lastText } from './helpers.mjs'
+import { ANY, cmd, lastText, like } from './helpers.mjs'
+import { PLAN } from '../src/prompts.js'
 import { makeHost } from './host.mjs'
 import { activity, recall } from '../src/history.js'
 import { buildSnapshot } from '../src/snapshot.js'
@@ -99,7 +100,7 @@ const grow = (script, body) => on({
   await h.curate()
   const { engine, session } = h
   const size = engine.sizeUp(session, session.requestHeader())
-  const snapshot = buildSnapshot(session, size, engine.curation, { window: 1_000_000, lang: 'zh' })
+  const snapshot = buildSnapshot(session, size, engine.curation, { window: 1_000_000 })
   await body(h, policy => new CurationPlan({ session, snapshot, policy }))
 })
 
@@ -107,12 +108,13 @@ test('growth is warned about in mark and preview; confirming needs a later reply
   reply(mark(fetch), cmd({ op: 'preview' }), DONE, DONE), DONE,
 ], async (h, planOf) => {
   const plan = planOf({ compactsAt: 50000 })
-  assert.match(plan.mark([fetch]), /整理后上下文变大（.* → .*）/)
-  assert.match(plan.preview(), /整理后上下文变大/)
+  const growth = like(PLAN.larger(`${ANY} → ${ANY}`))
+  assert.match(plan.mark([fetch]), growth)
+  assert.match(plan.preview(), growth)
   assert.ok(plan.projectedTotal() > plan.totalBefore)
   await h.curate()
   assert.equal(h.model.calls.length, 3)
-  assert.match(lastText(h.model.calls[2]), /再次发送 done 会按此结束/)
+  assert.match(lastText(h.model.calls[2]), like(PLAN.confirm))
   const record = await h.lastRecord()
   assert.ok(record.after > record.before)
   assert.equal(record.outcome, 'done')
@@ -125,7 +127,7 @@ test('growth into the DSH line or beyond capacity is blocked, even on repeated d
     const plan = planOf(policy)
     plan.mark([fetch])
     for (let n = 0; n < 2; n++) {
-      assert.match(plan.done(), /会立即触发 DSH 压缩或超出窗口，done 未生效/)
+      assert.match(plan.done(), like(PLAN.blocked))
       assert.equal(plan.committed, false)
     }
   }

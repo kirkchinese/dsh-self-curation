@@ -67,8 +67,8 @@ export const NOTE_LIMIT = 2000
 /** Curation settings; all of them apply without a restart. */
 export const CurationConfig = z.object({
   conversations: z.union(['all', 'chosen', 'none']).default('all').description('Which conversations are curated without being asked: all of them, only those turned on in their panel or with /curate on, or none, which turns the plugin off. What was chosen for a conversation comes first.'),
-  roomRatio: z.number().min(0.1).max(0.6).default(0.35).description('Share of the context window kept free for the curation room. 0.35 of a 1M window is about 367K, so curation starts near 682K.'),
-  roomLimitTokens: natural().default(0).description('Most tokens to keep free for the curation room, however large the window; 0 sets no limit.'),
+  roomRatio: z.number().min(0.1).max(0.6).default(0.35).description('Share of the context window kept free for the curation room, up to roomLimitTokens.'),
+  roomLimitTokens: natural().default(100_000).description('Most tokens to keep free for the curation room, however large the window; 0 sets no limit. Curations have used 10K to 42K of it.'),
   thresholdTokens: natural().default(0).description('Absolute curation threshold in tokens; 0 derives it from roomRatio. Always capped at the trigger of DSH\'s own compaction.'),
   modelRequests: z.boolean().default(true).description('Let the model request curation in conversations with automatic curation on.'),
   idleCuration: z.boolean().default(false).description('Curate once during a long idle period after a completed turn.'),
@@ -81,7 +81,6 @@ export const CurationConfig = z.object({
   model: z.string().default('').description('Model that curates; empty uses the conversation\'s own.'),
   subagents: z.boolean().default(false).description('Also curate subagent sessions automatically, when the conversation that started them is. They are usually short-lived and need no continuity.'),
   archive: z.boolean().default(true).description('Save the original of every curated range as a private file the agent can read back.'),
-  language: z.union(['auto', 'zh', 'en']).default('auto').description('Language of the room instruction; auto follows the latest user message.'),
   protectTailTokens: natural().default(0).description('Additional recent tokens to keep verbatim, beyond the latest user message and unread tool results.'),
   segmentTokens: natural().default(24000).description('Long turns are split into index segments of about this size.'),
   minRoomRatio: z.number().min(0.02).max(0.5).default(0.08).description('When less than this share of the window would be left for the room, the largest nodes are shown folded.'),
@@ -338,9 +337,9 @@ export class SelfCurationEngine {
     const raw = this.curationRef !== null && typeof this.curationRef?.get === 'function' ? this.curationRef.get() : this.curationRef
     if (this.parsedFrom !== raw || this.parsedCuration === undefined) {
       this.parsedFrom = raw
-      // Schemastery passes unknown keys through, including retired settings from rc.1.
-      const { targetRatio: _retired, ...settings } = CurationConfig(raw ?? {})
-      this.parsedCuration = settings
+      this.parsedCuration = CurationConfig(raw ?? {})
+      // Schemastery passes unknown keys through, and with them settings that no longer exist.
+      for (const gone of ['targetRatio', 'language']) delete this.parsedCuration[gone]
     }
     return this.parsedCuration
   }
@@ -530,7 +529,7 @@ export class SelfCurationEngine {
     const commandId = `${SWITCH_ID}${randomUUID()}`
     const word = automatic ? 'on' : 'off'
     this.openRow(session, commandId, word)
-    this.closeRow(session, commandId, { kind: 'success', text: COMMAND_TEXT[this.roomLanguage(session)][word] })
+    this.closeRow(session, commandId, { kind: 'success', text: COMMAND_TEXT[this.replyLanguage(session)][word] })
   }
 
   /**
@@ -598,7 +597,7 @@ export class SelfCurationEngine {
 
   /** Queued manual requests from earlier versions have no modelRequest. */
   queued({ note, modelRequest }) {
-    return modelRequest ? { manual: false, notes: modelRequest.notes, fixedNotes: modelRequest.edited ? modelRequest.notes : undefined, requestPoint: modelRequest.point, queued: true } : { manual: true, note }
+    return modelRequest ? { manual: false, notes: modelRequest.notes, fixedNotes: modelRequest.edited ? modelRequest.notes : undefined, notesAt: modelRequest.editedAt, requestPoint: modelRequest.point, queued: true } : { manual: true, note }
   }
 
   /**
@@ -709,7 +708,7 @@ export class SelfCurationEngine {
     const commandId = `${COMMAND}-${randomUUID()}`
     await this.requests.cancel(String(session.id))
     this.openRow(session, commandId, note)
-    this.closeRow(session, commandId, { kind: 'error', text: COMMAND_TEXT[this.roomLanguage(session)].refused(error) })
+    this.closeRow(session, commandId, { kind: 'error', text: COMMAND_TEXT[this.replyLanguage(session)].refused(error) })
     this.emitChange(String(session.id))
   }
 
@@ -865,13 +864,14 @@ export class SelfCurationEngine {
   }
 
   /**
-   * Language of the room instruction and of command replies.
+   * The language a person gets replies in: that of their latest message. A model always gets English.
    * @param {any} session - the Session.
+   * @param {readonly any[]} [incoming] - messages that are about to be added.
    * @returns {'zh'|'en'} the language.
    */
-  roomLanguage(session) {
-    const language = this.curation.language
-    if (language === 'zh' || language === 'en') return language
+  replyLanguage(session, incoming = []) {
+    const said = incoming.findLast(message => message.source?.kind === 'user')
+    if (said) return looksCjk(blocksText(said.content)) ? 'zh' : 'en'
     const nodes = session.surface.nodes
     for (let index = nodes.length - 1; index >= 0; index -= 1) {
       const event = session.eventAt(nodes[index])
@@ -892,7 +892,7 @@ export class SelfCurationEngine {
    * @param {AbortSignal} options.signal - cancellation of the turn or task it runs in.
    * @returns {Promise<any>} the record.
    */
-  curate(agent, { header, next, policy, here, size, incoming, manual, note = '', notes, fixedNotes, requestPoint, idle, signal }) {
+  curate(agent, { header, next, policy, here, size, incoming, manual, note = '', notes, fixedNotes, notesAt, requestPoint, idle, signal }) {
     const { session } = agent
     const sessionId = String(session.id)
     const commandId = `${COMMAND}-${randomUUID()}`
@@ -908,21 +908,23 @@ export class SelfCurationEngine {
       try {
         // Notes of a request that only remark on the present ones, such as "unchanged", do not replace them. They are listed like any checkpoint.
         const remark = !fixedNotes && isRemark(notes ?? '', earlierNotes(session)?.text)
-        const checkpoints = recentPoints(session).filter(p => remark || p.number !== requestPoint)
+        const points = recentPoints(session)
+        const checkpoints = points.filter(p => remark || p.number !== requestPoint)
+        const writtenAt = remark ? undefined : notesAt ?? points.find(p => p.number === requestPoint)?.time
         // A request that came in while an automatic curation was starting keeps its place.
         await this.remember(sessionId, { ...(manual || notes !== undefined ? CLEAR_REQUEST : {}), running: { commandId, startedAt: new Date().toISOString() } })
         this.openRow(session, commandId, note)
         this.emitChange(sessionId)
         record = await this.runRoom(agent, {
-          header, next, policy, here, size, incoming, manual, note, notes: remark ? undefined : notes, fixedNotes, checkpoints, room, signal: AbortSignal.any([signal, this.lifetime.signal]),
+          header, next, policy, here, size, incoming, manual, note, notes: remark ? undefined : notes, fixedNotes, writtenAt, checkpoints, room, signal: AbortSignal.any([signal, this.lifetime.signal]),
         })
         return record
       } finally {
         this.rooms.delete(sessionId)
-        this.closeRow(session, commandId, record && describeResult(summarizeRecord(record), this.roomLanguage(session)))
+        this.closeRow(session, commandId, record && describeResult(summarizeRecord(record), this.replyLanguage(session, incoming)))
         if (record?.notes && (record.notes !== notes || fixedNotes)) {
           try {
-            saveCheckpoint(session, { kind: 'model', notes: record.notes, lang: record.lang, curationId: commandId })
+            saveCheckpoint(session, { kind: 'model', notes: record.notes, lang: this.replyLanguage(session, incoming), curationId: commandId })
           } catch (error) {
             this.ctx.logger.warn(`self-curation: could not save notes in ${sessionId}: ${errorText(error)}`)
           }
@@ -962,7 +964,7 @@ export class SelfCurationEngine {
    * @param {string} commandId - the run.
    * @param {{ kind: string, text: string }} [result] - what came of it; without one it was interrupted.
    */
-  closeRow(session, commandId, result = describeResult({ outcome: 'interrupted' }, this.roomLanguage(session))) {
+  closeRow(session, commandId, result = describeResult({ outcome: 'interrupted' }, this.replyLanguage(session))) {
     try {
       session.append('command/done', { commandId, ...result })
     } catch (error) {
@@ -1010,15 +1012,15 @@ export class SelfCurationEngine {
    * @param {boolean} options.manual - a person asked for it.
    * @param {string} options.note - what they asked for.
    * @param {string} [options.notes] - what the model wanted to keep.
+   * @param {number} [options.writtenAt] - when it wrote that, or a person edited it; the work may have gone on since.
    * @param {Room} options.room - the open room.
    * @param {AbortSignal} options.signal - cancellation.
    * @returns {Promise<any>} the record.
    */
-  async runRoom(agent, { header, next, policy, here, size, incoming, manual, note, notes, fixedNotes, checkpoints, room, signal }) {
+  async runRoom(agent, { header, next, policy, here, size, incoming, manual, note, notes, fixedNotes, writtenAt, checkpoints, room, signal }) {
     const curation = this.curation
     const { session } = agent
     const sessionId = String(session.id)
-    const lang = this.roomLanguage(session)
     const route = this.curationRoute(header)
     const { startedAt } = room.progress
     const incomingTokens = incoming.reduce((total, message) => total + size.estimate(message), 0)
@@ -1038,7 +1040,6 @@ export class SelfCurationEngine {
       ...(note === '' ? {} : { note }),
       ...(notes ? { notes } : {}),
       route,
-      lang,
       policy: { ...policy, incomingTokens },
       before: size.totalTokens + incomingTokens,
       // Replaced at the end; what stands if the process exits first.
@@ -1068,11 +1069,13 @@ export class SelfCurationEngine {
       // What fits into the room depends on how the model that curates counts, not the one that goes on.
       let own = routeName(route) === routeName(header.config) ? here : this.sizeUp(session, { ...header, config: { ...header.config, ...route } })
       if (roomWindow !== policy.window) record.policy.roomWindow = roomWindow
+      const automatic = await this.isAutomatic(sessionId)
+      const successor = routeName(route) === routeName(next.config) ? undefined : { model: next.config.model, window: policy.window, switched: routeName(route) === routeName(header.config) }
       for (let round = 1; round <= curation.maxRounds; round += 1) {
         signal.throwIfAborted()
         const current = size.totalTokens + incomingTokens + returning
         const applied = record.rounds.reduce((total, { applied: marks }) => total + marks.length, 0)
-        const snapshot = buildSnapshot(session, size, curation, { window: roomWindow, lang })
+        const snapshot = buildSnapshot(session, size, curation, { window: roomWindow })
         if (round === 1 && !manual && snapshot.curatableTokens < current * MIN_GAIN) {
           // Recent messages, the system prompt and the tools are nearly all there is.
           outcome = 'nothing-curatable'
@@ -1098,8 +1101,8 @@ export class SelfCurationEngine {
         this.setProgress(sessionId, { round, step: 0, phase: 'curating', before: record.before })
         const result = await runRound({
           ctx: this.ctx, session, header, snapshot, view, policy: roundPolicy, config: curation,
-          route, self: routeName(route) === routeName(next.config), signal, stop: room.stop.signal, round, continuation, manual, note, ahead, notes: record.notes, fixedNotes, priorNotes, checkpoints,
-          onNotes: text => { record.notes = text },
+          route, successor, automatic, signal, stop: room.stop.signal, round, continuation, trigger: record.trigger, note, ahead, notes: record.notes, fixedNotes, writtenAt, priorNotes, checkpoints,
+          onNotes: text => { record.notes = text; writtenAt = undefined },
           archiveSample: curation.archive ? this.archive.samplePath(session) : null,
           onProgress: progress => this.setProgress(sessionId, { ...progress, marks: applied + progress.marks, phase: 'curating' }),
         })
@@ -1208,7 +1211,7 @@ export class SelfCurationEngine {
       entries.push({
         mark,
         nodes,
-        entry: { action, text, facts: mark.facts, notesChars: mark.notesBlock?.length, spanLow, spanHigh, startSeq, endSeq, rangeTokens, ownRange, returningTokens, replacementTokens, ownTokens, archive: await this.saveOriginal(session, nodes, mark, snapshot.lang), origin: describeOrigin(session, nodes, turns) },
+        entry: { action, text, facts: mark.facts, notesChars: mark.notesBlock?.length, spanLow, spanHigh, startSeq, endSeq, rangeTokens, ownRange, returningTokens, replacementTokens, ownTokens, archive: await this.saveOriginal(session, nodes, mark), origin: describeOrigin(session, nodes, turns) },
       })
     }
     if (signal.aborted) {
@@ -1266,14 +1269,13 @@ export class SelfCurationEngine {
    * @param {any} session - the Session.
    * @param {readonly any[]} nodes - the surface nodes of the range.
    * @param {{ spanLow: number, spanHigh: number }} mark - the mark.
-   * @param {'zh'|'en'} lang - label language.
    * @returns {Promise<string | undefined>} the file path; undefined when archiving is off, full, or failed.
    */
-  async saveOriginal(session, nodes, mark, lang) {
+  async saveOriginal(session, nodes, mark) {
     if (!this.curation.archive) return undefined
     try {
       return await this.archive.save({
-        session, nodes, span: { low: mark.spanLow, high: mark.spanHigh }, lang, admit: bytes => this.storage.admit(bytes),
+        session, nodes, span: { low: mark.spanLow, high: mark.spanHigh }, admit: bytes => this.storage.admit(bytes),
       })
     } catch (error) {
       this.ctx.logger.warn(`self-curation: could not archive seq ${mark.spanLow}-${mark.spanHigh}: ${errorText(error)}`)
@@ -1398,7 +1400,7 @@ export class SelfCurationEngine {
         if (!session) throw new Error('Open this conversation first.')
         if (request.action === 'checkpoint') return { notes: activity(session).byNumber.get(request.number)?.notes }
         if (request.action === 'originals') return originalPage(session, request)
-        saveCheckpoint(session, { title: request.title, notes: request.notes, lang: this.roomLanguage(session) })
+        saveCheckpoint(session, { title: request.title, notes: request.notes, lang: this.replyLanguage(session) })
         this.emitChange(sessionId)
         return this.overview(sessionId, signal)
       }
@@ -1419,7 +1421,7 @@ export class SelfCurationEngine {
         await this.records.update(sessionId, ({ modelRequest }) => {
           if (modelRequest?.when !== 'turn_end' || modelRequest.turn !== request.turn || this.rooms.has(sessionId)) return {}
           edited = true
-          return { modelRequest: { ...modelRequest, notes: request.notes, edited: true } }
+          return { modelRequest: { ...modelRequest, notes: request.notes, edited: true, editedAt: Date.now() } }
         })
         if (!edited) throw new Error('this request is no longer pending')
         this.emitChange(sessionId)
@@ -1453,7 +1455,7 @@ export class SelfCurationEngine {
   async runCommand({ agent, rawInput }) {
     const { session } = agent
     const sessionId = String(session.id)
-    const lang = this.roomLanguage(session)
+    const lang = this.replyLanguage(session)
     const t = COMMAND_TEXT[lang]
     const input = rawInput.trim()
     try {

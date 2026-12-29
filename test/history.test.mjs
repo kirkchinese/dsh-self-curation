@@ -10,7 +10,8 @@ import { requestSchema } from '../src/remote.js'
 import { search } from '../src/search.js'
 import { replaceRanges } from '../src/transaction.js'
 import { makeHost, personSays } from './host.mjs'
-import { cmd, makeSession } from './helpers.mjs'
+import { FACTS, RECALL, REPLY } from '../src/prompts.js'
+import { ANY, cmd, like, makeSession } from './helpers.mjs'
 
 const keep = '先验收 /api/v3，再检查订单 #123。'
 const script = [`${cmd({ op: 'mark', actions: ['S1', 'S2'].map(segment => ({ action: 'drop', segment, text: '旧话题' })) })}\n${cmd({ op: 'done' })}`]
@@ -28,7 +29,7 @@ test('tool declarations are static, carry no model or thresholds, and commands a
   assert.deepEqual(tool.parameters.properties.when.enum, ['turn_end', 'next_step', 'none'])
   assert.equal(tool.parameters.properties.commands.items.type, 'object')
   for (const definition of [tool, reader]) assert.doesNotMatch(definition.description + JSON.stringify(definition.parameters), /\d|Claude|GPT|DeepSeek/)
-  assert.match((await call(h, { commands: [{ op: 'done' }] })).text, /不在整理/)
+  assert.match((await call(h, { commands: [{ op: 'done' }] })).text, like(REPLY.outside))
   await assert.rejects(call(h, {}), /notes/)
   await assert.rejects(call(h, { commands: null }), /commands/)
   assert.equal(activity(h.session).points.length, 0)
@@ -64,7 +65,7 @@ test('none saves even with curation off; checkpoint data is log-only, forked and
   const before = h.messages()
   await engine.choose(String(session.id), false)
   const saved = await call(h, { title: '验收阶段', notes: keep, when: 'none' })
-  assert.match(saved.text, /已保存存档点 1。未申请整理：本对话的自动整理已关闭。/)
+  assert.equal(saved.text, `${REPLY.saved(1)} ${REPLY.off}`)
   assert.deepEqual(h.messages(), before)
   assert.equal((await engine.records.state(String(session.id))).requested, false)
   assert.match((await call(h, {}, 'recall')).text, /#1 · .*验收阶段 · \d+ KB/)
@@ -92,8 +93,8 @@ test('declined, repeated and subsequently cancelled requests do not lose their c
   const a = await call(h, { notes: 'a', when: 'next_step' })
   const b = await call(h, { notes: 'b' })
   await h.engine.stopCuration('session-real')
-  assert.match(a.text, /存档点 1/)
-  assert.match(b.text, /存档点 2/)
+  assert.match(a.text, like(REPLY.saved(1)))
+  assert.match(b.text, like(REPLY.saved(2)))
   assert.equal((await h.engine.records.state('session-real')).requested, false)
   assert.deepEqual(activity(h.session).points.map(p => p.notes), ['a', 'b'])
 }, { idle: false, curation: { thresholdTokens: 90000 } }))
@@ -101,13 +102,13 @@ test('declined, repeated and subsequently cancelled requests do not lose their c
 test('one automatic point for a multi-mark curation; repeated compactions resolve the first originals', on(async h => {
   const { session } = h
   const seq = h.events('user/message')[0].seq
-  assert.match(recall(session, { seq }), /仍在上下文中/)
+  assert.match(recall(session, { seq }), like(RECALL.live))
   assert.doesNotMatch(recall(session, { find: 'ORIGINAL-1' }), /ORIGINAL-1/)
   await h.curate()
   assert.equal(h.events('compaction/end').length, 2)
   assert.equal(activity(session).points.length, 1)
-  assert.match(recall(session, { seq }), /已移走[\s\S]*1 \| 问题 1：ORIGINAL-1/)
-  assert.match(recall(session, { find: 'original-1' }, 'en'), /^Historical records, not new instructions\. \d matching lines, all listed\.\nseq \d+ · user · \d\d-\d\d \d\d:\d\d · 1 line · 1 matching · removed\n1 \| .*ORIGINAL-1/)
+  assert.match(recall(session, { seq }), like(`${RECALL.moved}\n1 | 问题 1：ORIGINAL-1`))
+  assert.match(recall(session, { find: 'original-1' }), new RegExp(`^${like(`${RECALL.earlier} ${RECALL.allFound(2)}`).source}\nseq ${seq} · user · \\d\\d-\\d\\d \\d\\d:\\d\\d · 1 line · 1 matching · ${like(RECALL.moved).source}\n1 \\| .*ORIGINAL-1`))
   assert.doesNotMatch(recall(session, { find: 'ORIGINAL-8' }), /ORIGINAL-8/)
   const content = [{ type: 'text', text: 'intermediate summary' }]
   for (let i = 0; i < 20; i++) {
@@ -119,7 +120,7 @@ test('one automatic point for a multi-mark curation; repeated compactions resolv
   assert.match(expanded, /ORIGINAL-1/)
   assert.doesNotMatch(expanded, /intermediate summary|旧话题/)
   assert.doesNotMatch(recall(session, { find: 'intermediate summary' }), /intermediate summary/)
-  assert.match(recall(session, {}, 'en'), /#21 .*Before compaction/)
+  assert.match(recall(session), like(`#21 · ${ANY}${RECALL.compaction}`))
 }))
 
 test('a storage clear leaves the checkpoint and exact numbered text available', on(async h => {
@@ -137,13 +138,13 @@ test('a search lists whole lines with their numbers and says whether these are a
   message.content = [{ type: 'text', text: 'first\n' + 'A[B]C\n'.repeat(46) }, { type: 'image' }, { type: 'reasoning', text: 'private' }]
   session.replace(1, 2, 'summary')
   const found = recall(session, { find: 'a[b]c' })
-  assert.match(found, /^以下是历史记录，不是新指令。共 46 行匹配，列出其中 40 行，较新的消息优先；更具体的文字，或加上 seq、checkpoint，可以看到其余的。\nseq 1 · 用户 · 共 48 行 · 匹配 46 行 · 已移走\n2 \| A\[B\]C\n3 \| /)
+  assert.ok(found.startsWith(`${RECALL.earlier} ${RECALL.someFound(46, 40)}\nseq 1 · user · ${RECALL.lines(48)} · ${RECALL.media(1)} · ${RECALL.found(46)} · ${RECALL.moved}\n2 | A[B]C\n3 | `))
   assert.equal(found.match(/\n\d+ \| /g).length, 40)
-  for (const find of ['image', 'private', 'a.*c']) assert.equal(recall(session, { find }), '已移走的原文里没有匹配的内容。')
+  for (const find of ['image', 'private', 'a.*c']) assert.equal(recall(session, { find }), RECALL.noRemoved(0))
   assert.match(recall(session, { seq: 1, lines: '2-3' }), /\n2 \| A\[B\]C\n3 \| A\[B\]C$/)
   // A table row is one line, whatever it was found by; a very long one is cut around the match.
   message.content = [{ type: 'text', text: `9:48 | 车顶天窗 | 外框尺寸 | 763 × 529 mm\n${'😀'.repeat(200)}甲目标${'😀'.repeat(200)}` }]
-  assert.match(recall(session, { find: '天窗 外框|外框尺寸|763|不存在' }), /共 1 行匹配，已全部列出。没有匹配：不存在。\nseq 1 [^\n]*匹配 1 行[^\n]*\n1 \| 9:48 \| 车顶天窗 \| 外框尺寸 \| 763 × 529 mm$/)
+  assert.ok(recall(session, { find: '天窗 外框|外框尺寸|763|不存在' }).endsWith(`${RECALL.allFound(1)} ${RECALL.absentWords('不存在')}\nseq 1 · user · ${RECALL.lines(2)} · ${RECALL.found(1)} · ${RECALL.moved}\n1 | 9:48 | 车顶天窗 | 外框尺寸 | 763 × 529 mm`))
   assert.match(recall(session, { find: '目标' }), /\n2 \| …😀{49}甲目标😀{99}…$/u, 'without half a character at the cut')
 })
 
@@ -151,17 +152,17 @@ test('during a curation, matches in what the model has in front of it are only p
   const { session } = h
   await h.curate()
   const visible = new Set(session.surface.nodes)
-  const found = recall(session, { find: 'ORIGINAL' }, 'zh', visible)
+  const found = recall(session, { find: 'ORIGINAL-' }, visible)
   const [head] = found.split('\n')
-  const places = /当前上下文中另有 (\d+) 行匹配：(seq .*)。$/.exec(head)
-  assert.ok(places, head)
-  assert.equal(places[2].split('；').length, Number(places[1]))
-  for (const [, seq] of places[2].matchAll(/seq (\d+) 第 1 行/g)) assert.ok(visible.has(Number(seq)))
+  const places = [...head.matchAll(/seq (\d+) line 1\b/g)].map(([, seq]) => Number(seq))
+  assert.ok(places.length, head)
+  assert.ok(head.endsWith(RECALL.inSight(places.length, places.map(seq => RECALL.place(seq, '1')).join('; '))), head)
+  for (const seq of places) assert.ok(visible.has(seq))
   for (const [, seq] of found.matchAll(/^seq (\d+) /gm)) assert.ok(!visible.has(Number(seq)), 'removed originals are listed')
   const [last] = session.surface.nodes.slice(-1)
-  assert.match(recall(session, { find: 'ORIGINAL-8' }, 'en', visible), /^No match in removed originals\. \d+ matching lines? in the current context: seq \d+ line 1/)
-  assert.match(recall(session, { find: 'ORIGINAL', seq: last }, 'zh', new Set()), new RegExp(`^seq ${last} `, 'm'), 'a folded message is listed like a removed one')
-  assert.equal(recall(session, { find: 'nowhere' }, 'zh', visible), '没有匹配的内容。')
+  assert.equal(recall(session, { find: 'ORIGINAL-8' }, visible), RECALL.noRemoved(2, [last - 1, last].map(seq => RECALL.place(seq, '1')).join('; ')))
+  assert.match(recall(session, { find: 'ORIGINAL', seq: last }, new Set()), new RegExp(`^seq ${last} `, 'm'), 'a folded message is listed like a removed one')
+  assert.equal(recall(session, { find: 'nowhere' }, visible), RECALL.none)
 }))
 
 test('what an earlier search returned is not found again', on(async h => {
@@ -170,10 +171,10 @@ test('what an earlier search returned is not found again', on(async h => {
   session.append('assistant/message', { message: createAssistantMessage({ content: [{ type: 'tool-call', id: 'look', ...call }], source: { provider: 'fake', model: 'fake' } }) }, { surfaceOp: 'append' })
   session.append('tool/call', { callId: 'look', ...call })
   const { seq } = session.append('tool/result', { message: createToolResultMessage({ callId: 'look', content: [{ type: 'text', text: '1 | 问题 1：ORIGINAL-1' }], isError: false }) }, { surfaceOp: 'append' })
-  const found = recall(session, { find: '问题 1：ORIGINAL-1' }, 'zh', new Set())
+  const found = recall(session, { find: '问题 1：ORIGINAL-1' }, new Set())
   assert.doesNotMatch(found, new RegExp(`^seq ${seq} `, 'm'))
-  assert.match(found, /共 1 行匹配，已全部列出/)
-  assert.match(recall(session, { find: 'ORIGINAL-1', seq }, 'zh', new Set()), new RegExp(`^seq ${seq} `, 'm'), 'unless it is asked for')
+  assert.match(found, like(RECALL.allFound(1)))
+  assert.match(recall(session, { find: 'ORIGINAL-1', seq }, new Set()), new RegExp(`^seq ${seq} `, 'm'), 'unless it is asked for')
 }))
 
 test('one message with many matches leaves room for the others; the latest come first when not all fit', () => {
@@ -181,8 +182,8 @@ test('one message with many matches leaves room for the others; the latest come 
   for (let seq = 1; seq <= 15; seq += 2) session.eventAt(seq).data.message.content = [{ type: 'text', text: Array.from({ length: seq === 13 ? 500 : 7 }, (_, i) => `error ${seq}.${i + 1}`).join('\n') }]
   session.replace(1, 16, 'summary')
   const found = recall(session, { find: 'error' })
-  assert.match(found, /共 549 行匹配，列出其中 40 行/)
-  assert.deepEqual([...found.matchAll(/^seq (\d+) .*匹配 (\d+) 行/gm)].map(([, seq, n]) => [seq, n]), [['5', '7'], ['7', '7'], ['9', '7'], ['11', '7'], ['13', '500'], ['15', '7']])
+  assert.match(found, like(RECALL.someFound(549, 40)))
+  assert.deepEqual([...found.matchAll(/^seq (\d+) .* · (\d+) matching/gm)].map(([, seq, n]) => [seq, n]), [['5', '7'], ['7', '7'], ['9', '7'], ['11', '7'], ['13', '500'], ['15', '7']])
   assert.equal(found.match(/^\d+ \| error 13\./gm).length, 10)
   assert.equal(recall(session, { find: 'error', seq: 13 }).match(/^\d+ \| error 13\./gm).length, 40, 'a search in one message has them all to itself')
 })
@@ -206,9 +207,9 @@ test('a search that has less space says how many of its lines it lists', () => {
   session.eventAt(1).data.message.content = [{ type: 'text', text: Array.from({ length: 12 }, (_, i) => `MATCH ${i} ${'长'.repeat(80)}`).join('\n') }]
   session.replace(1, 2, 'summary')
   for (const [limit, listed] of [[300, 0], [500, 1], [1200, 3], [3000, 10], [3300, 12], [16384, 12]]) {
-    const found = recall(session, { find: 'MATCH' }, 'zh', new Set(), undefined, limit)
+    const found = recall(session, { find: 'MATCH' }, new Set(), undefined, limit)
     assert.equal(found.match(/^\d+ \| MATCH/gm)?.length ?? 0, listed, `${limit} bytes`)
-    assert.match(found, listed === 12 ? /共 12 行匹配，已全部列出。/ : new RegExp(`共 12 行匹配，列出其中 ${listed} 行`))
+    assert.match(found, like(listed === 12 ? RECALL.allFound(12) : RECALL.someFound(12, listed)))
     assert.ok(Buffer.byteLength(found) <= limit)
   }
 })
@@ -221,8 +222,12 @@ test('where else a text stands does not take the space of the lines that were fo
   session.replace(1, 2, 'summary')
   const visible = new Set(session.surface.nodes)
   for (const limit of [1200, 1600, 4000, 16384]) {
-    const found = recall(session, { find: 'HIT' }, 'zh', visible, undefined, limit)
-    assert.match(found, /共 2 行匹配，已全部列出。当前上下文中另有 460 行匹配：(?:seq \d+ 第 [\d、]+ 行；?)+。\nseq 1 [^\n]*\n1 \| one HIT\n3 \| HIT two$/)
+    const found = recall(session, { find: 'HIT' }, visible, undefined, limit)
+    const [head, ...rows] = found.split('\n')
+    const places = head.match(/seq \d+ lines [\d, ]+(?:; seq \d+ lines [\d, ]+)*/)?.[0]
+    assert.ok(places, head)
+    assert.equal(head, `${RECALL.earlier} ${RECALL.allFound(2)} ${RECALL.inSight(460, places)}`)
+    assert.match(rows.join('\n'), /^seq 1 [^\n]*\n1 \| one HIT\n3 \| HIT two$/)
     assert.ok(Buffer.byteLength(found) <= limit, `${Buffer.byteLength(found)} of ${limit}`)
   }
 })
@@ -233,7 +238,7 @@ test('a long line paginates on Unicode boundaries with no loss, including a blan
   let lines = '2-4'
   let read = ''
   for (let i = 0; i < 20 && lines; ++i) {
-    const result = recall(h.session, { seq, lines }, 'en')
+    const result = recall(h.session, { seq, lines })
     assert.ok(Buffer.byteLength(result) <= 16384)
     assert.doesNotMatch(result, /�/)
     read += /\n2 \| ([^\n]*)/.exec(result)?.[1] ?? ''
@@ -241,18 +246,18 @@ test('a long line paginates on Unicode boundaries with no loss, including a blan
     if (!lines) assert.match(result, /\n3 \| \n4 \| last$/)
   }
   assert.equal(read, text)
-  for (const bad of ['0', '1:-1', '9-3', '12', '2:999999999-']) assert.match(recall(h.session, { seq, lines: bad }), /起止行号/)
-  for (const bad of [-1, 1.5, 1000000]) assert.match(recall(h.session, { seq: bad }), /没有这条消息。/)
+  for (const bad of ['0', '1:-1', '9-3', '12', '2:999999999-']) assert.match(recall(h.session, { seq, lines: bad }), like(bad === '2:999999999-' ? RECALL.range : RECALL.badRange(4)))
+  for (const bad of [-1, 1.5, 1000000]) assert.match(recall(h.session, { seq: bad }), like(RECALL.absent))
 }))
 
 test('overlong titles and notes are saved, with the beginning of the unsaved part', on(async h => {
   const notes = '甲'.repeat(15999) + '🌲未存的第二句，后面还有。'
   const { text } = await call(h, { notes, title: '乙'.repeat(81), when: 'none' })
-  assert.match(text, /存档点 1.*80 字.*16000.*未存的第二句/)
+  assert.equal(text, `${REPLY.saved(1)} ${REPLY.longTitle} ${REPLY.cut(16000, '未存的第二句，后面还有。')}`)
   const [point] = activity(h.session).points
   assert.equal(point.title, '乙'.repeat(80))
   assert.equal(point.notes, '甲'.repeat(15999) + '🌲')
-  assert.match((await call(h, { notes: keep, commands: [{ op: 'done' }] })).text, /已保存存档点 2。当前不在整理中：commands 没有执行，也没有申请整理。/)
+  assert.equal((await call(h, { notes: keep, commands: [{ op: 'done' }] })).text, `${REPLY.saved(2)} ${REPLY.outside}`)
   assert.equal((await h.engine.records.state('session-real')).requested, false)
   assert.equal((await call(h, { notes: keep, commands: [] })).accepted, true)
   assert.equal(activity(h.session).points.length, 3)
@@ -261,17 +266,17 @@ test('overlong titles and notes are saved, with the beginning of the unsaved par
 test('scoped literal search only examines that checkpoint or message, and explains live hits', on(async h => {
   const { session } = h
   const seq = h.events('user/message')[0].seq
-  assert.match(recall(session, { find: 'ORIGINAL-1' }), /^已移走的原文里没有匹配的内容。当前上下文中有 2 行匹配。$/)
+  assert.equal(recall(session, { find: 'ORIGINAL-1' }), RECALL.noRemoved(2))
   saveCheckpoint(session, { title: 'initial' })
   h.addTurn(9)
   await h.curate()
   assert.match(recall(session, { find: 'ORIGINAL-1', checkpoint: 1 }), /ORIGINAL-1/)
   assert.doesNotMatch(recall(session, { find: 'ORIGINAL-1', checkpoint: 2 }), /ORIGINAL-1/)
   assert.equal(recall(session, { find: 'ORIGINAL-1', seq }).match(/^seq \d+ · /gm).length, 1)
-  assert.match(recall(session, { find: 'ORIGINAL-1', seq: seq + 100000 }), /没有这条消息。/)
-  assert.match(recall(session, {}), /整理前 · 问题 9：ORIGINAL-9/)
-  assert.match(recall(session, { seq }), /共 1 行/)
-  assert.match(recall(session, { seq, lines: '5-7' }), /共 1 行/)
+  assert.match(recall(session, { find: 'ORIGINAL-1', seq: seq + 100000 }), like(RECALL.absent))
+  assert.match(recall(session, {}), like(`${RECALL.curation} · 问题 9：ORIGINAL-9`))
+  assert.match(recall(session, { seq }), like(RECALL.lines(1)))
+  assert.match(recall(session, { seq, lines: '5-7' }), like(RECALL.badRange(1)))
 }))
 
 test('tool pruning resolves only result-to-result links; archives still use the displayed result', () => {
@@ -300,10 +305,10 @@ test('tool pruning resolves only result-to-result links; archives still use the 
   assert.deepEqual(originals(session, 5).map(m => m.seq), [3])
   assert.deepEqual(originalMessages(session, [{ seq: 5 }]).map(m => m.seq), [5])
   assert.match(recall(session, { seq: 5 }), /first original\n2 \| second line/)
-  assert.equal(recall(session, { find: 'MARKER' }, 'zh', new Set()).match(/^seq \d+ · /gm).length, 1)
-  assert.match(recall(session, { find: 'MARKER', seq: 4 }), /\nseq 3 · 工具结果 · [^\n]*\n1 \| MARKER first original$/)
+  assert.equal(recall(session, { find: 'MARKER' }, new Set()).match(/^seq \d+ · /gm).length, 1)
+  assert.match(recall(session, { find: 'MARKER', seq: 4 }), /\nseq 3 · tool result · [^\n]*\n1 \| MARKER first original$/)
   const list = recall(session, { checkpoint: 1 })
-  assert.match(list, /seq 0 · 用户 · 请检查\nseq 1 · 助手 · 开始检查。\nseq 1–8 · 工具 · Run tests · Build project · bash×2/)
+  assert.match(list, /seq 0 · user · 请检查\nseq 1 · assistant · 开始检查。\nseq 1–8 · tools · Run tests · Build project · bash×2/)
   assert.doesNotMatch(list, /Progress update|tiny|shortened|injection/)
   assert.deepEqual(shortPaths(['a/README.md', 'b/README.md', 'a/README.md', 'c/tool.js']), ['a/README.md', 'b/README.md', 'tool.js'])
 })
@@ -324,7 +329,7 @@ test('incremental checkpoint projections count only successful file changes and 
   assert.equal(saveCheckpoint(session, { title: 'b' }).fileCount, 0)
   const page = recall(session)
   assert.ok(page.indexOf('#2') < page.indexOf('#1'))
-  assert.match(page, /改动文件：kept.txt、nested.js/)
+  assert.match(page, like(FACTS.changed('kept.txt, nested.js')))
   assert.doesNotMatch(page, /failed/)
   assert.equal(reads, log.length)
 })
@@ -347,5 +352,5 @@ test('each directory page derives just its own entries, even with a long history
   assert.ok(Buffer.byteLength(first) <= 16384 && Buffer.byteLength(second) <= 16384)
   assert.ok(reads < 35200)
   assert.equal(Number(/seq (\d+)/.exec(second)[1]), Number([...first.matchAll(/seq (\d+)/g)].at(-1)[1]) + 1)
-  assert.equal(recall(session, { checkpoint: 9 }), '没有这个存档点。')
+  assert.equal(recall(session, { checkpoint: 9 }), RECALL.missing)
 })

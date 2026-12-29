@@ -7,7 +7,8 @@ import { openBrackets } from './transaction.js'
 import { firstChars, fmtCompact, oneLine } from './text.js'
 import { activity, recall, saveCheckpoint } from './history.js'
 import { bareNotes } from './notes.js'
-import { TOOLS, REPLY, RECALL as CHECKPOINT, contextLine } from './prompts.js'
+import { LOCAL } from './local.js'
+import { TOOLS, REPLY, contextLine } from './prompts.js'
 
 export { activity }
 
@@ -43,7 +44,7 @@ function recallTool(engine) {
       schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string', required: true } } },
       render: (_, value) => [{ type: 'text', text: value.text }],
     },
-    execute: async (args, { agent }) => ({ text: recall(agent.session, args, engine.roomLanguage(agent.session)) }),
+    execute: async (args, { agent }) => ({ text: recall(agent.session, args) }),
   })
 }
 
@@ -66,7 +67,7 @@ export function lastCacheUse(record, now, started, jobs, descendants) {
 export const retryAt = (state, growth) => state.lastSize == null ? state.holdUntil ?? 0 : state.lastSize + growth
 
 /** Immediate requests check this turn's jobs. Idle waits for descendants but not long-lived watchers. */
-export function busyReason(ctx, agent, turnJobs, t = REPLY.en) {
+export function busyReason(ctx, agent, turnJobs, t = REPLY) {
   try {
     const service = ctx.get('subagents')
     const n = service ? service.capacityOf(agent).running : 0
@@ -170,8 +171,8 @@ export class ModelRequests {
     try {
       const session = engine.liveAgent(sessionId)?.session
       if (session && !engine.records.closed) {
-        const lang = engine.roomLanguage(session)
-        const suffix = CHECKPOINT[lang].edited
+        const lang = engine.replyLanguage(session)
+        const suffix = LOCAL[lang].edited
         const original = this.activity(session).byNumber.get(request.point)
         const title = oneLine(original?.title || request.notes, 80 - suffix.length) + suffix
         saveCheckpoint(session, { kind: 'user', title, notes: request.notes, lang })
@@ -203,10 +204,11 @@ export class ModelRequests {
   }
 
   /** Check at enqueue for feedback, and again when the turn actually ends. */
-  limits(session, { pressure, policy, state, size }, t = REPLY.en) {
-    if (pressure < policy.requestAt) return { end: t.early(fmtCompact(pressure), fmtCompact(policy.requestAt)) }
+  limits(session, { pressure, policy, state, size }, t = REPLY) {
     const growth = this.engine.curation.retryGrowthTokens
     const at = retryAt(state, growth)
+    // Both have to be met, so it names the one that takes longer.
+    if (pressure < policy.requestAt && at <= policy.requestAt) return { end: t.early(fmtCompact(pressure), fmtCompact(policy.requestAt)) }
     if (pressure < at) return { end: t.wait(fmtCompact(pressure), fmtCompact(at), fmtCompact(growth)) }
     const { curatableTokens } = buildSnapshot(session, size, this.engine.curation, policy)
     const percent = Math.floor(100 * curatableTokens / Math.max(pressure, 1))
@@ -217,11 +219,10 @@ export class ModelRequests {
   /** @param {any} agent - the calling conversation. @param {any} args - tool arguments. @param {AbortSignal} signal - tool cancellation. */
   async ask(agent, { title = '', notes, when = 'turn_end', commands }, signal, checkpoint = false) {
     const { engine } = this
-    if (!agent || agent.session.header.origin === 'subagent') throw new Error(REPLY.en.unavailable)
+    if (!agent || agent.session.header.origin === 'subagent') throw new Error(REPLY.unavailable)
     const { session } = agent
     const id = String(session.id)
-    const lang = engine.roomLanguage(session)
-    const t = REPLY[lang]
+    const t = REPLY
     notes &&= bareNotes(notes)
     if (commands?.length && !notes?.trim()) return { accepted: false, text: t.outside }
     if (!checkpoint && !notes?.trim()) throw new Error(t.invalid(NOTES_LIMIT))
@@ -238,9 +239,9 @@ export class ModelRequests {
       notes = clipped
     }
     signal?.throwIfAborted()
-    const point = saveCheckpoint(session, { kind: 'model', title, notes, lang })
+    const point = saveCheckpoint(session, { kind: 'model', title, notes, lang: engine.replyLanguage(session) })
     engine.emitChange(id)
-    const reply = (accepted, text) => ({ accepted, text: [t.saved(point.number), text, ...warnings].filter(Boolean).join(lang === 'zh' ? '' : ' ') })
+    const reply = (accepted, text) => ({ accepted, text: [t.saved(point.number), text, ...warnings].filter(Boolean).join(' ') })
     if (commands?.length) return reply(false, t.outside)
     if (when === 'none') return reply(false, await engine.isAutomatic(id) ? '' : t.off)
     if (!await engine.isAutomatic(id)) return reply(false, t.off)
@@ -280,9 +281,7 @@ export class ModelRequests {
       }
       return next()
     }
-    const lang = this.engine.roomLanguage(agent.session)
-    const t = REPLY[lang]
-    const prefix = t.converted + (lang === 'en' ? ' ' : '')
+    const prefix = `${REPLY.converted} `
     const when = args.timing === 'next_safe_step' ? 'next_step' : 'turn_end'
     const notes = args.handoffNotes ?? ''
     try {

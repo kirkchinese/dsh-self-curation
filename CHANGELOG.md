@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.0-rc.8 (2026-12-29)
+
+- What the model reads has been written anew. The instruction for a curation used to be a list of rules. Now it explains: why the conversation has stopped, what will be left afterwards, how to judge what to keep and why, what to write down, and only then the commands, with one complete example. Five models from five makers compared both versions without knowing which was new, and all five preferred this one. In trials on real conversations, the notes GPT-6.3 writes grew from about 300 characters to 770–980 and held what the next step needed.
+- Everything for the model is in English now, whatever language you talk in. It still writes notes and summaries in the language of the conversation, and what you read in the chat and the panel is Chinese or English as before. The setting “Instruction language” is gone. What earlier versions wrote into a conversation, in either language, can still be read, restored and undone.
+- By default, at most 100K tokens are kept free for a curation. Until now it was 35% of the window, which in large windows is ten times what a curation takes. With a window of 1M, curation now starts by itself at 760K to 900K instead of about 650K (730K to 800K on DSH 0.3). Windows below about 280K are not affected. The setting offers 80K to 200K, or Unlimited for the old behaviour.
+- Notes that come with a request take the place of the earlier ones. The model is now told so when it writes them, and again when the curation starts, together with where the earlier ones are, so that agreements that still hold are carried over. A preview names the paths, ids and longer numbers from the earlier notes that would no longer be in the context.
+- Notes now say what they are newer than. Before, a correction in the notes could lose against an older message that was kept below them. They also carry the time they were written: notes that came with a request used to get the time of the curation, although the work had gone on in between.
+- Pictures can't be read back from the log. When there are any among what may be cut, the model is asked to write down what it needs from them first, and a message that is read back says how many pictures it had.
+- A curation is told what is really the case: no automatic line in conversations that are only curated by hand, a size to get below when the context doesn't fit into the window it goes on in, and the right model when the curation model is the one just switched to.
+- The middle of a very long earlier summary can be read during a curation. Replies in the chat follow the language of the message they come with.
+
 ## 1.0.0-rc.7 (2026-12-29)
 
 - Quotes need no message number any more. `quotes` with `find` alone copies the matching lines of the marked range, including the originals behind an earlier summary: at most 20, a line shared by several messages only in the earliest one, and calls and injected messages only for what stands nowhere else. A curation that needs exact wording can now be done in one reply. A number alone quotes the whole message.

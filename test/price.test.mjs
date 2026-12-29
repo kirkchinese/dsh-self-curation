@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceRanges } from '../src/transaction.js'
 import { Prices } from '../src/price.js'
-import { cmd, lastText } from './helpers.mjs'
+import { ANY, cmd, lastText, like } from './helpers.mjs'
+import { INDEX, INSTRUCTION, PLAN, ROOM } from '../src/prompts.js'
 import { makeHost } from './host.mjs'
 
 /** About what Claude counts: a token per Chinese character, one for every two others. */
@@ -87,7 +88,7 @@ test('with next to nothing to cut, a curation does not start by itself; asked fo
   await host.dispose()
   const asked = await makeHost({ ...options, idle: true })
   assert.match((await asked.curate()).text, /没有需要整理的内容/)
-  assert.match(lastText(asked.model.calls[0]), /结束整理，同一次回复中其他指令的结果不再返回；其中有指令失败时不生效/)
+  assert.match(lastText(asked.model.calls[0]), like(INSTRUCTION.done))
   await asked.dispose()
 })
 
@@ -102,10 +103,10 @@ test('cutting what DSH puts back by itself counts as no saving, and the model is
   for (const turn of [4, 5]) host.addTurn(turn)
   await host.curate()
   const [index, tried] = host.model.calls.map(lastText)
-  assert.match(index, /S5 .*系统注入×1（其中 1k 移除后会自动补回最新内容）/)
-  assert.match(index, /S3 .*系统注入×1\n/, 'an outdated one is gone for good')
-  assert.match(tried, /1\.1 省略 seq 15：/)
-  assert.match(tried, /1\.2 失败：范围中约 1k 是 DSH 自动加入的内容，移除后会重新加入，上下文不会变小/)
+  assert.match(index, like(`S5 ${ANY}${INDEX.injected}×1${INDEX.returns('1k')}`))
+  assert.match(index, like(`S3 ${ANY}${INDEX.injected}×1\n`), 'an outdated one is gone for good')
+  assert.match(tried, like(`1.1 ${PLAN.marked(PLAN.verbs.drop, 15, 15, '1k', ANY, 0, 0)}`))
+  assert.match(tried, like(`1.2 ${ROOM.failed(PLAN.returns('1k'))}`))
   const record = await host.lastRecord()
   const [cut] = record.rounds[0].applied
   assert.ok(cut.returningTokens > 1000)

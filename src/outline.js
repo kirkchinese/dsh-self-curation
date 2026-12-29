@@ -1,6 +1,6 @@
 /** Shared, compact descriptions of messages and tool runs. @module outline */
 import { blocksText, oneLine, toolCallsOf } from './text.js'
-import { FACTS, INDEX } from './prompts.js'
+import { FACTS } from './prompts.js'
 
 const ENVIRONMENT = new Set(['runtime-meter', 'progress-updates-nudge', 'cc-prompt', 'repeat-tool-reminder', 'working-directory', 'model-selection', 'runtime-context', 'skill-catalog', 'agent-instructions', 'self-curation'])
 
@@ -11,8 +11,8 @@ export function environment(message) {
   return message.role === 'user' && (['snapshot', 'instructions', 'catalog'].includes(form) || ENVIRONMENT.has(kind))
 }
 
-export function speaker(message, lang) {
-  const t = FACTS[lang]
+/** Who wrote a message. @param {any} message @param {typeof FACTS} [t] - the words for it; people get them in their language. */
+export function speaker(message, t = FACTS) {
   if (message.role === 'assistant') return t.assistant
   if (message.role === 'tool') return t.tool
   const { kind, form } = message.source ?? {}
@@ -93,9 +93,8 @@ export function checkResult(command, result, seq) {
   }
 }
 
-export function factLine({ files, fileCount, check }, lang) {
-  const t = FACTS[lang]
-  const list = files.join(INDEX[lang].separator)
+export function factLine({ files, fileCount, check }, t = FACTS) {
+  const list = files.join(t.separator)
   return [list && t.changed(list, fileCount > files.length ? fileCount : 0), check && t.test(check.summary, check.seq)].filter(Boolean).join(' · ')
 }
 

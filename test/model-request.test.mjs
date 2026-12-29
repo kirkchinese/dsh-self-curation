@@ -1,13 +1,17 @@
 /** The model's queue, timing and reminders on a real DSH session. */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cmd, lastText } from './helpers.mjs'
+import compaction from '@deepseek-ai/dsh-compaction/package.json' with { type: 'json' }
+import { ANY, cmd, lastText, like } from './helpers.mjs'
+import { INSTRUCTION, REPLY } from '../src/prompts.js'
 import { makeHost, personSays } from './host.mjs'
+import { fmtCompact } from '../src/text.js'
 import { buildSnapshot } from '../src/snapshot.js'
 import { redact } from '../src/records.js'
 import { requestSchema } from '../src/remote.js'
 import { replaceRanges } from '../src/transaction.js'
 import { activity, lastCacheUse } from '../src/model-request.js'
+import { stamp } from '../src/history.js'
 
 const id = 'session-real'
 const done = cmd({ op: 'done' })
@@ -33,11 +37,14 @@ const on = (curation, body, options = {}) => async t => {
   await body({ ...h, ask, tools, state, request, configure })
 }
 
-test('request lines follow the effective window and old settings are ignored', on({ targetRatio: 0.5, thresholdTokens: 0 }, async ({ engine, agent, configure }) => {
-  assert.ok(!('targetRatio' in engine.curation))
+test('request lines follow the effective window and old settings are ignored', on({ targetRatio: 0.5, language: 'en', thresholdTokens: 0 }, async ({ engine, agent, configure }) => {
+  for (const old of ['targetRatio', 'language']) assert.ok(!(old in engine.curation))
+  const current = async () => (await engine.conditions(agent, [], signal, { provider: 'fake', model: 'astra' })).policy
+  // 100K below the window, unless DSH's own compaction starts before that, as it does in 0.3.
+  assert.equal((await current()).threshold, compaction.version.startsWith('0.3.') ? 697600 : 772000)
   for (const ratio of ['60', '40', '50', '70', '80', '0']) {
-    configure({ requestRatio: ratio })
-    const { policy } = await engine.conditions(agent, [], signal, { provider: 'fake', model: 'astra' })
+    configure({ requestRatio: ratio, roomLimitTokens: 0 })
+    const policy = await current()
     assert.equal(policy.threshold, 566800)
     assert.equal(policy.requestAt, 566800 * Number(ratio) / 100)
   }
@@ -51,10 +58,10 @@ test('only one conversation gets a tool; its declaration is stable and stays aft
   assert.doesNotMatch(tool.description, /\d|Claude|GPT|DeepSeek/)
   await request('session', { automatic: false })
   assert.equal(tool, tools.get('curate_context'))
-  assert.match((await ask()).text, /本对话的自动整理已关闭/)
+  assert.match((await ask()).text, like(REPLY.off))
   await request('session', { automatic: true })
   configure({ modelRequests: false })
-  assert.match((await ask()).text, /设置中关闭了模型申请/)
+  assert.match((await ask()).text, like(REPLY.disabled))
   assert.equal(agent.status, 'running')
   await plugin.dispose()
   assert.equal(tools.size, 0)
@@ -175,10 +182,11 @@ test('unrestricted requests still wait until 60% to remind', on({ requestRatio: 
 
 for (const when of ['turn_end', 'next_step']) {
   test(`below threshold ${when} is queued but skipped on a normal end`, on({ thresholdTokens: 20000 }, async h => {
+    const { pressure } = await h.engine.conditions(h.agent, [])
     const reply = await h.ask({ when })
     assert.ok(reply.accepted)
-    assert.match(reply.text, /条件：届时上下文达到 12k，当前约 [\d.]+k；未达到则取消。/)
-    assert.equal(reply.text.includes('不能在下一步之前整理：条件尚未满足。已改为本轮结束时。条件：'), when === 'next_step')
+    const timing = when === 'next_step' ? REPLY.moved(REPLY.unmet) : REPLY.turn_end
+    assert.equal(reply.text, `${REPLY.saved(1)} ${timing} ${REPLY.early(fmtCompact(pressure), '12k')}`)
     assert.equal((await h.state()).modelRequest.when, 'turn_end')
     await h.rest()
     assert.equal(h.model.calls.length, 0)
@@ -205,17 +213,17 @@ test('a request can become eligible after enqueue, or ineligible before the next
 }))
 
 test('next_step waits for 16 steps after successful curation, not before the first one', on({ retryGrowthTokens: 0 }, async h => {
-  assert.match((await h.ask({ when: 'next_step' })).text, /^已保存存档点 1。将在下一步之前整理。$/)
+  assert.equal((await h.ask({ when: 'next_step' })).text, `${REPLY.saved(1)} ${REPLY.next_step}`)
   await h.step()
   for (let step = 1; step <= 16; step++) {
     h.session.append('step/start', { turn: 9, step })
     h.session.append('step/end', { turn: 9, step })
     if (step === 15) {
-      assert.match((await h.ask({ when: 'next_step' })).text, /距上次整理 15 步，需要 16 步以上。已改为本轮结束时。/)
+      assert.match((await h.ask({ when: 'next_step' })).text, like(REPLY.moved(REPLY.steps(15))))
       await h.request('stop')
     }
   }
-  assert.match((await h.ask({ when: 'next_step' })).text, /^已保存存档点 4。将在下一步之前整理。$/)
+  assert.equal((await h.ask({ when: 'next_step' })).text, `${REPLY.saved(4)} ${REPLY.next_step}`)
 }))
 
 test('only running jobs launched this turn delay next_step; descendants and unknown capacity delay it too', on({}, async h => {
@@ -223,20 +231,20 @@ test('only running jobs launched this turn delay next_step; descendants and unkn
   let running = 0
   const jobs = [{ id: 'watch', owner: id, status: 'running' }, { id: 'current', owner: id, status: 'stopping' }, { id: 'other', status: 'running' }]
   h.engine.ctx.get = name => name === 'jobs' ? { list: () => jobs } : name === 'subagents' ? { capacityOf: () => ({ running }) } : get(name)
-  const request = async pattern => {
+  const request = async (point, reason) => {
     const reply = await h.ask({ when: 'next_step' })
-    assert.match(reply.text, pattern)
+    assert.equal(reply.text, `${REPLY.saved(point)} ${reason ? REPLY.moved(reason) : REPLY.next_step}`)
     await h.request('stop')
   }
   h.session.append('job/registered', { jobId: 'current' })
   h.session.append('job/registered', { jobId: 'other' })
-  await request(/本轮启动的 1 个后台任务仍在运行/)
+  await request(1, REPLY.jobs(1))
   jobs[1].status = 'completed'
-  await request(/^已保存存档点 2。将在下一步之前整理。$/)
+  await request(2)
   running = null
-  await request(/无法确认子代理和后台任务是否结束/)
+  await request(3, REPLY.unknown)
   running = 2
-  await request(/2 个子代理仍在运行/)
+  await request(4, REPLY.agents(2))
 }))
 
 test('the 20 percent and 10 percent limits differ, including at turn end', on({ requestRatio: '0' }, async h => {
@@ -245,41 +253,45 @@ test('the 20 percent and 10 percent limits differ, including at turn end', on({ 
   const available = buildSnapshot(session, now.size, engine.curation, now.policy).curatableTokens
   const limits = pressure => engine.requests.limits(session, { ...now, pressure })
   assert.deepEqual(limits(available * 5), {})
+  // Of two sizes that have to be reached, it names the larger one.
+  const until = (requestAt, lastSize) => engine.requests.limits(session, { ...now, pressure: 9000, policy: { ...now.policy, requestAt }, state: { ...now.state, lastSize } }).end
+  assert.equal(until(390000, 100000), REPLY.early('9k', '390k'))
+  assert.equal(until(390000, 380000), REPLY.wait('9k', '412k', '32k'))
   assert.match(limits(available * 5 + 1).interrupt, /20%/)
   assert.ok(!limits(available * 10).end)
   assert.match(limits(available * 10 + 1).end, /10%/)
   h.configure({ protectTailTokens: 50000 })
-  assert.match((await h.ask({ when: 'next_step' })).text, /不能在下一步之前整理：.*10%/)
+  assert.match((await h.ask({ when: 'next_step' })).text, like(`${REPLY.moved(REPLY.unmet)} ${REPLY.little(0)}`))
   await h.rest()
   assert.equal(h.model.calls.length, 0)
 }))
 
 test('early, too little and cooldown queue for later; invalid and duplicate requests do not', on({ thresholdTokens: 20000 }, async h => {
-  assert.match((await h.ask()).text, /到 12k/)
+  assert.match((await h.ask()).text, like(REPLY.early(ANY, '12k')))
   assert.equal((await h.step([personSays('hi')])).messages.length, 1)
   assert.equal((await h.state()).modelRequest.when, 'turn_end')
   await h.request('stop')
   h.configure({ requestRatio: '0', protectTailTokens: 50000 })
-  assert.match((await h.ask()).text, /条件：届时可释放 10% 以上，当前约 0%；未达到则取消。/)
+  assert.match((await h.ask()).text, like(REPLY.little(0)))
   await h.request('stop')
   h.configure({ protectTailTokens: 500 })
   await assert.rejects(h.ask({ notes: ' ' }), /16000/)
   assert.equal((await h.ask({ when: 'next_step', notes: 'a'.repeat(16001) })).accepted, true)
-  assert.match((await h.ask()).text, /已有整理在进行或等待执行/)
+  assert.match((await h.ask()).text, like(REPLY.busy))
   await h.step()
   assert.equal((await h.lastRecord()).notes.length, 16000)
   assert.equal((await h.state()).holdUntil, (await h.lastRecord()).after + 32000)
-  assert.match((await h.ask()).text, /上次整理后至少增长 32k/)
+  assert.match((await h.ask()).text, like(REPLY.wait(ANY, ANY, '32k')))
   await h.request('stop')
   h.configure({ retryGrowthTokens: 0 })
   await h.ask()
 }))
 
-test('cooldown survives even below the automatic hold line and suppresses the reminder', on({ thresholdTokens: 100000, requestRatio: '0', language: 'en' }, async h => {
+test('cooldown survives even below the automatic hold line and suppresses the reminder', on({ thresholdTokens: 100000, requestRatio: '0' }, async h => {
   await h.ask({ when: 'next_step' })
   await h.step()
   assert.equal((await h.state()).holdUntil, null)
-  assert.match((await h.ask()).text, /32k of growth since the last curation/)
+  assert.match((await h.ask()).text, like(REPLY.wait(ANY, ANY, '32k')))
   assert.equal((await h.step([personSays('next')])).messages.length, 1)
   await h.request('curate', { note: 'override' })
   await h.step()
@@ -353,7 +365,8 @@ test('manual curation can consume an edit before idle without inheriting the mod
   assert.equal((await h.state()).modelRequest, null)
 }))
 
-test('edited checkpoint keeps its English suffix, code points and text after restart', on({ language: 'en' }, async h => {
+test('edited checkpoint keeps its English suffix, code points and text after restart', on({}, async h => {
+  h.session.append('user/message', personSays('Please check the order.'), { surfaceOp: 'append' })
   await editPending(h, '🌲'.repeat(80))
   await h.request('stop')
   const title = activity(h.session).points.at(-1).title
@@ -409,8 +422,42 @@ test('turn_end waits below pressure in this turn; idle consumes the edited notes
   assert.equal(redact(record).notes, undefined)
 }))
 
-for (const language of ['zh', 'en']) for (const edited of [false, true]) {
-  test(`requested notes need no rewrite and stay verbatim: ${language}, panel edit=${edited}`, on({ language }, async h => {
+test('a curation that another model asked for does not say that the reader did', on({ provider: 'fake', model: 'smaller' }, async h => {
+  await h.ask({ notes: 'Goal: the export. Next: check /srv/export.csv.' })
+  await h.rest()
+  assert.equal(h.model.calls[0].model, 'smaller')
+  const instruction = lastText(h.model.calls[0])
+  assert.ok(instruction.includes(INSTRUCTION.why.other))
+  assert.ok(!instruction.includes(INSTRUCTION.why.model))
+}, { windows: { smaller: 500_000 }, script: [done, done] }))
+
+for (const [name, script, edit] of [['kept'], ['edited in the panel', undefined, true], ['written again', cmd({ op: 'notes', text: 'Tests: 3 of 40 failed. Next: look at the first one.' })]]) {
+  test(`notes carry the time they were written, not that of the curation: ${name}`, on({}, async h => {
+    const { now } = Date
+    const later = async (minutes, act) => { Date.now = () => now() + minutes * 60_000; try { return await act() } finally { Date.now = now } }
+    await h.ask({ notes: 'Tests: not run yet. Next: run them.' })
+    const asked = stamp(activity(h.session).points.at(-1).time)
+    if (edit) await later(20, () => h.request('notes', { turn: 9, notes: 'Tests: run them on Windows too.' }))
+    await later(40, () => h.rest())
+    const [, written] = /\[Notes \| ([^\]]+)\]/.exec(JSON.stringify(h.messages()))
+    const at = minutes => stamp(now() + minutes * 60_000)
+    const near = minutes => [at(minutes), stamp(now() + minutes * 60_000 - 60_000)]
+    assert.ok(name === 'kept' ? written === asked : near(edit ? 20 : 40).includes(written), `${written}, asked ${asked}`)
+    const instruction = lastText(h.model.calls[0])
+    if (!edit) assert.ok(instruction.includes(INSTRUCTION.keepNotes(undefined, asked)))
+  }, { script: [[script, cmd({ op: 'mark', actions: [{ action: 'drop', segment: 'S1', text: 'done' }] }), done].filter(Boolean).join('\n')] }))
+}
+
+test('once the notes are written anew, a further round takes them for its own', on({ maxSteps: 1 }, async h => {
+  await h.ask({ notes: 'Tests: not run yet. Next: run them.' })
+  await h.rest()
+  const [first, second] = h.model.calls.map(lastText)
+  assert.match(first, like(INSTRUCTION.keepNotes(undefined, ANY)))
+  assert.ok(second.includes(INSTRUCTION.keepNotes()))
+}, { script: [`${cmd({ op: 'notes', text: 'Tests: 3 of 40 failed. Next: look at the first one.' })}\n${cmd({ op: 'mark', actions: [{ action: 'drop', segment: 'S1', text: 'done' }] })}`, done, done] }))
+
+for (const edited of [false, true]) {
+  test(`requested notes need no rewrite and stay verbatim: panel edit=${edited}`, on({}, async h => {
     const original = 'Model notes: keep A-104.\n  /src/path  \n原话：低于 -6.4℃ 充不进电。'
     const expected = edited ? '面板改动：改用 B-205。\n\n  明天复核  \nHold the release.' : original
     await h.ask({ notes: original })
@@ -418,11 +465,10 @@ for (const language of ['zh', 'en']) for (const edited of [false, true]) {
     await h.rest()
     assert.equal(h.model.calls.length, 1)
     const instruction = lastText(h.model.calls[0])
-    const wording = language === 'zh'
-      ? edited ? /1\. 要点：上面的要点由用户修改过，原样进入新的上下文.*补充的内容接在它后面/ : /1\. 要点：上面的要点原样进入新的上下文/
-      : edited ? /1\. Notes: the user edited the notes above\. They enter the new context word for word/ : /1\. Notes: the notes above enter the new context word for word/
-    assert.match(instruction, wording)
-    assert.doesNotMatch(instruction, /1\. 要点：当前焦点|1\. Notes: current focus/)
+    assert.match(instruction, like(INSTRUCTION.why.model))
+    assert.match(instruction, like(edited ? INSTRUCTION.fixedNotes() : INSTRUCTION.keepNotes(undefined, ANY)))
+    assert.match(instruction, like(`1. ${edited ? INSTRUCTION.noteStep.add : INSTRUCTION.noteStep.check}`))
+    assert.doesNotMatch(instruction, like(`1. ${INSTRUCTION.noteStep.write}`))
     assert.equal(instruction.split(expected).length, 2)
     const after = h.messages().flatMap(m => m.content.map(b => b.text)).join('\n')
     assert.equal(after.split(expected).length, 2)
@@ -475,11 +521,12 @@ test('a model request refused during preparation is dequeued', on({}, async h =>
 
 test('a later compaction retires an obsolete cooldown', on({ requestRatio: '0' }, async h => {
   await h.engine.hold(id, 600000, 650000)
-  assert.match((await h.ask()).text, /上次整理后至少增长/)
+  assert.match((await h.ask()).text, like(REPLY.wait(ANY, '632k', '32k')))
   await h.request('stop')
   const content = [{ type: 'text', text: 'summary' }]
   replaceRanges({ session: h.session, meter: h.ctx.get('tokenMeter'), items: [{ seqs: h.session.surface.nodes.slice(1, 3), content, summary: content, provider: 'fake', model: 'fake' }] })
-  assert.doesNotMatch((await h.ask()).text, /上次整理后至少增长|已有整理在进行或等待执行/)
+  const reply = await h.ask()
+  for (const text of [REPLY.wait(ANY, ANY, ANY), REPLY.busy]) assert.doesNotMatch(reply.text, like(text))
 }))
 
 test('the next turn wins the idle race, including after a restart', on({}, async h => {
@@ -529,7 +576,7 @@ test('the subscription can ask before the tool is attached; only its own queue i
   assert.equal((await h.lastRecord()).notes, 'numbers')
   const deferred = await call({ timing: 'next_safe_step' })
   assert.equal(deferred.value.armed, true)
-  assert.match(deferred.content[0].text, /本对话由上下文整理处理 checkpoint。.*不能在下一步之前整理：.*32k/)
+  assert.match(deferred.content[0].text, like(`${REPLY.converted} ${REPLY.saved(5)} ${REPLY.moved(REPLY.steps(0))} ${REPLY.wait(ANY, ANY, '32k')}`))
   assert.equal((await state()).modelRequest.when, 'turn_end')
   assert.equal(await call({ armCompaction: false }), 'passed')
   assert.equal((await state()).requested, false)

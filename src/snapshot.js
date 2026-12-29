@@ -61,11 +61,10 @@ function standingContext(message) {
  * @param {any} session - the agent-owned Session.
  * @param {import('./price.js').Size} size - the size of its context at round start.
  * @param {{ protectTailTokens: number, segmentTokens: number }} config - resolved curation config.
- * @param {{ window: number, lang?: 'zh'|'en' }} options - context window and label language.
+ * @param {{ window: number }} options - context window.
  * @returns {Snapshot} the snapshot.
  */
 export function buildSnapshot(session, size, config, options) {
-  const lang = options.lang === 'en' ? 'en' : 'zh'
   const surface = session.surface.nodes
   const priced = size.nodes
   if (surface.length !== priced.length || surface.some((seq, index) => seq !== priced[index]?.seq)) {
@@ -157,7 +156,7 @@ export function buildSnapshot(session, size, config, options) {
     segment.startSeq = nodes[segment.startIdx].seq
     segment.endSeq = nodes[segment.endIdx].seq
     segment.span = spanOver(members)
-    segment.label = describeNodes(session, members, lang)
+    segment.label = describeNodes(session, members)
   }
 
   const segmentById = new Map(segments.map(segment => [segment.id, segment]))
@@ -165,7 +164,6 @@ export function buildSnapshot(session, size, config, options) {
   const curatable = nodes.filter(node => !node.locked && !node.returns)
 
   return {
-    lang,
     session,
     boundary,
     nodes,
@@ -221,18 +219,17 @@ function protectedTailStart(session, nodes, firstIdx, protectTokens, bigNodeToke
  * One-line description of a run of nodes: who spoke, what tools ran.
  * @param {any} session - source of the original messages.
  * @param {any[]} nodes - consecutive snapshot nodes.
- * @param {'zh'|'en'} lang - label language.
  * @returns {string} the description.
  */
-function describeNodes(session, nodes, lang) {
-  const label = INDEX[lang]
+function describeNodes(session, nodes) {
+  const label = INDEX
   const { quote, colon } = label
   const original = originalRange(session, nodes)
   const from = stamp(session.eventAt(original[0]?.seq ?? nodes[0].seq)?.time)
   const to = stamp(session.eventAt(original.at(-1)?.seq ?? nodes.at(-1).seq)?.time)
   const time = from === to ? from : `${from}–${from.slice(0, 5) === to.slice(0, 5) ? to.slice(6) : to}`
-  const parts = [time, factLine(factsFor(session, original), lang)].filter(Boolean)
-  if (nodes.some(node => node.kind === 'system')) parts.push(PLAN[lang].systemPrompt)
+  const parts = [time, factLine(factsFor(session, original))].filter(Boolean)
+  if (nodes.some(node => node.kind === 'system')) parts.push(PLAN.systemPrompt)
   const user = nodes.find(node => node.kind === 'user')
   if (user !== undefined) parts.push(`${label.user}${colon}${quote(oneLine(blocksText(user.message.content), 90))}`)
   const checkpoint = nodes.find(node => node.kind === 'checkpoint')
@@ -256,7 +253,7 @@ function describeNodes(session, nodes, lang) {
     row.descriptions.push(...item.descriptions.slice(0, 3 - row.descriptions.length))
   }
   for (const entry of outline.filter(item => item.role === 'context').slice(0, 2)) {
-    const item = pointEntry(session, entry, lang)
+    const item = pointEntry(session, entry)
     parts.push(`${item.label}${colon}${quote(item.preview)}`)
   }
   if (row.counts.size > 0) parts.push(`${label.tools} ${toolSummary(row)}`)
@@ -396,7 +393,7 @@ export function rangeBySeq({ nodes }, fromSeq, toSeq) {
  * @returns {string} one line per segment.
  */
 export function renderIndex(snapshot, folded = new Set()) {
-  const label = INDEX[snapshot.lang]
+  const label = INDEX
   const lines = []
   for (const earlier of snapshot.boundary >= 0 ? [true, false] : [false]) {
     if (snapshot.boundary >= 0) {
@@ -424,7 +421,7 @@ export function renderIndex(snapshot, folded = new Set()) {
  * @returns {string} one line per node.
  */
 export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
-  const label = INDEX[snapshot.lang]
+  const label = INDEX
   const lines = []
   for (let index = startIdx; index <= endIdx; index += 1) {
     const node = snapshot.nodes[index]
@@ -458,12 +455,12 @@ export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
       for (const { seq, message } of original) appendOutline(outline, seq, message)
       let next = 0
       for (const row of outline) {
-        const item = pointEntry(snapshot.session, row, snapshot.lang)
+        const item = pointEntry(snapshot.session, row)
         const range = seqRange(row.seq, row.end)
         while (next < original.length && original[next].seq < row.seq) next++
         const from = next
         while (next < original.length && original[next].seq <= row.end) next++
-        const facts = row.role === 'tool' ? factLine(factsFor(snapshot.session, original.slice(from, next)), snapshot.lang) : ''
+        const facts = row.role === 'tool' ? factLine(factsFor(snapshot.session, original.slice(from, next))) : ''
         lines.push(`  seq ${range} ${stamp(item.time)} ${item.label}: ${item.preview} ${facts}`.trimEnd())
       }
     }
@@ -497,7 +494,6 @@ export function nodeText(node) {
  * @typedef {object} Snapshot
  * @property {any} session - original log behind this snapshot.
  * @property {number} boundary - last successful curation or compaction, or -1.
- * @property {'zh'|'en'} lang - label language.
  * @property {any[]} nodes - surface nodes in order: { index, seq, span, tokens, returns, kind, event, message, toolName }; `span` are the original seqs it stands for, `returns` when DSH puts it back after it is cut.
  * @property {any[]} segments - index segments: { id, startIdx, endIdx, startSeq, endSeq, span, tokens, label }.
  * @property {Map<string, any>} segmentById - segment lookup by id ("S3").

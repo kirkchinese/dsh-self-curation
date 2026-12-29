@@ -45,7 +45,7 @@ Across 15 tasks and 160 checks, self-curation passed all of them, the same as ne
 
 | Feature | What it does |
 | --- | --- |
-| 🧭 **Picks the moment** | The model can ask to curate when a piece of work is done or the topic changes. If it doesn't, curation starts by itself at about 65% of the window |
+| 🧭 **Picks the moment** | The model can ask to curate when a piece of work is done or the topic changes. If it doesn't, curation starts by itself once the context is full enough |
 | ✂️ **Keeps what the task needs** | It decides by what matters for the work at hand, not just by age. Whatever it does not touch stays exactly as it was |
 | 📝 **Carries its notes along** | It first writes down where things stand, what comes next and what was agreed. The notes stay in the new context word for word. With a long-term memory plugin, they also list what is worth writing there |
 | 🔍 **Originals on demand** | Summarized text is not gone. The model finds the original by keyword, checkpoint or message number, and can put it back during the next curation |
@@ -88,7 +88,7 @@ Refresh the page, and Curate appears next to the message box. DSH does not need 
 
 1. **Try it once.** Open a long conversation and select Curate → Try it now.
 2. **See what it did.** The panel shows every change and the original text. Not happy? Select Undo curation.
-3. **Forget about it.** The model asks when the moment is right. If nothing has happened by about 65% of the window, curation starts by itself.
+3. **Forget about it.** The model asks when the moment is right. If nothing has happened by the time the context is full enough, curation starts by itself.
 
 ![One row in the chat, and the panel on the right](docs/panel-en.png)
 

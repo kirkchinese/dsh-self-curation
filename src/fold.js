@@ -19,14 +19,13 @@ const FOLDABLE = new Set(['user', 'context', 'checkpoint', 'assistant', 'tool'])
 
 /**
  * The fold marker placed between the shown beginning and end.
- * @param {'zh'|'en'} lang - marker language.
  * @param {number} seq - node seq.
  * @param {number} tokens - original node price.
  * @param {number} omitted - omitted characters.
  * @returns {string} the marker line.
  */
-function marker(lang, seq, tokens, omitted) {
-  return FOLD[lang].marker(seq, fmtCompact(tokens), omitted)
+function marker(seq, tokens, omitted) {
+  return FOLD.marker(seq, fmtCompact(tokens), omitted)
 }
 
 /**
@@ -65,12 +64,11 @@ function foldArguments(text, makeLine) {
 /**
  * A folded copy of one node's message; roles, ids and tool pairing are kept.
  * @param {any} node - snapshot node.
- * @param {'zh'|'en'} lang - marker language.
  * @returns {any} the folded message.
  */
-export function foldMessage(node, lang) {
+export function foldMessage(node) {
   const message = node.message
-  const makeLine = omitted => marker(lang, Number(node.seq), node.tokens, omitted)
+  const makeLine = omitted => marker(Number(node.seq), node.tokens, omitted)
   const joinText = blocks => blocks
     .map(block => (block.type === 'text' ? block.text : block.type === 'image' ? '[image]' : block.type === 'file' ? `[file ${block.attachment?.name ?? ''}]` : ''))
     .filter(part => part.length > 0)
@@ -114,7 +112,7 @@ export function buildView({ snapshot, size, window, extraTokens, minRoomTokens, 
   let tokens = size.totalTokens
   for (const node of candidates) {
     if (need <= 0) break
-    const message = foldMessage(node, snapshot.lang)
+    const message = foldMessage(node)
     const foldedTokens = size.estimate(message)
     const saved = priceOf(node) - foldedTokens
     if (saved <= 0) continue

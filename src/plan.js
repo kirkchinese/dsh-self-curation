@@ -16,14 +16,13 @@ import { INDEX, LABELS, PLAN, RESULT, ROOM } from './prompts.js'
 /**
  * The message content that takes the place of a curated range.
  * @param {string} body - the replacement body.
- * @param {'zh'|'en'} lang - language of the frame.
  * @param {boolean} [self] - the conversation's own model wrote it.
  * @param {boolean} [full] - this replacement carries the explanatory frame.
  * @param {boolean} [recall] - recall_context is available in the conversation.
  * @returns {{ type: 'text', text: string }[]} content blocks.
  */
-export function frameReplacement(body, lang, self = true, full = true, recall = false) {
-  const intro = full ? `${RESULT[lang].frame(self, recall)}\n` : ''
+export function frameReplacement(body, self = true, full = true, recall = false) {
+  const intro = full ? `${RESULT.frame(self, recall)}\n` : ''
   return [{ type: 'text', text: `${intro}<compacted-summary>\n${body}\n</compacted-summary>` }]
 }
 
@@ -42,11 +41,12 @@ export class CurationPlan {
    * @param {{ incomingTokens?: number }} options.policy - additional context of this round.
    * @param {boolean} [options.self] - the conversation's own model curates.
    * @param {string} [options.notes] - notes of this curation, written with the request or in an earlier round.
+   * @param {number} [options.writtenAt] - when the notes were written, if that was before the curation.
    * @param {any} [options.priorNotes] - the notes in the context, from `earlierNotes` or an earlier round.
    * @param {import('./history.js').Checkpoint[]} [options.checkpoints] - points to check on preview.
    * @param {string | null} [options.archiveSample] - a path as long as this session's archive paths; null when nothing is archived.
    */
-  constructor({ session, snapshot, policy, self = true, notes, fixedNotes, priorNotes, checkpoints = [], archiveSample = ARCHIVE_PLACEHOLDER }) {
+  constructor({ session, snapshot, policy, self = true, notes, fixedNotes, writtenAt, priorNotes, checkpoints = [], archiveSample = ARCHIVE_PLACEHOLDER }) {
     this.session = session
     this.snapshot = snapshot
     this.policy = policy
@@ -54,7 +54,9 @@ export class CurationPlan {
     this.notes = notes ?? (priorNotes?.earlier ? priorNotes.text : undefined)
     /** Whether they are still those of the last curation. */
     this.notesKept = notes === undefined && this.notes !== undefined
-    this.notesTime = this.notesKept ? priorNotes.time : stamp(Date.now())
+    this.notesTime = this.notesKept ? priorNotes.time : stamp(writtenAt ?? Date.now())
+    /** Set while the notes are those that came with the request: the conversation has gone on since. */
+    this.writtenAt = writtenAt
     this.fixedNotes = fixedNotes
     this.priorNotes = priorNotes
     const nodeOf = entry => snapshot.nodes.find(n => n.seq === entry.replacementSeq)
@@ -68,7 +70,7 @@ export class CurationPlan {
     this.canRecall = session.requestHeader()?.tools?.some(t => t.name === 'recall_context' || (t.name === 'run_code' && /\brecall_context\b/.test(t.description)))
     this.framed = snapshot.nodes.filter(n => n.kind === 'checkpoint' && LABELS.frame.test(blocksText(n.message.content)))
     this.archiveSample = archiveSample
-    this.text = PLAN[snapshot.lang]
+    this.text = PLAN
     /** @type {Mark[]} */
     this.marks = []
     this.committed = false
@@ -83,7 +85,7 @@ export class CurationPlan {
    * @returns {string} the replacement text.
    */
   replacementOf(mark, archivePath, local = false) {
-    const t = RESULT[this.snapshot.lang]
+    const t = RESULT
     const head = t.heading(mark.action === 'drop', mark.spanLow, mark.spanHigh, stamp(mark.time), fmtCompact(mark.originalTokens))
     const archive = local || !this.canRecall ? archivePath ? t.archive(archivePath) : t.noArchive : ''
     return [mark.notesBlock, head, mark.text, mark.facts, archive].filter(Boolean).join('\n')
@@ -96,7 +98,7 @@ export class CurationPlan {
    * @returns {{ type: 'text', text: string }[]} content blocks.
    */
   contentOf(mark, archivePath) {
-    return frameReplacement(this.replacementOf(mark, archivePath), this.snapshot.lang, this.self, mark.full, this.canRecall)
+    return frameReplacement(this.replacementOf(mark, archivePath), this.self, mark.full, this.canRecall)
   }
 
   /** The notes, unless they are still those of the last curation. */
@@ -116,12 +118,13 @@ export class CurationPlan {
     if (!this.notes || this.notesKept) this.revision++
     this.notes = updated
     this.notesKept = false
+    this.writtenAt = undefined
     this.notesTime = stamp(Date.now())
     this.marks = this.price(this.marks)
   }
 
   get notesBlock() {
-    return this.notes ? notesBlock(RESULT[this.snapshot.lang].notes(this.notesTime), this.notes) : undefined
+    return this.notes ? notesBlock(RESULT.notes(this.notesTime), this.notes) : undefined
   }
 
   /** Whether a message stays as it is, outside every mark. */
@@ -185,10 +188,10 @@ export class CurationPlan {
     return this.snapshot.totalTokens + (this.policy.incomingTokens ?? 0)
   }
 
-  /** @returns {number} the part of it that no mark can change: the tools, the system prompt and the incoming messages. */
+  /** @returns {number} the part of it that no mark can change: the tools, the system prompt, protected messages and the incoming ones. */
   get fixedTokens() {
     const { nodes, firstIdx } = this.snapshot
-    return this.totalBefore - nodes.slice(firstIdx).reduce((sum, node) => sum + node.tokens, 0)
+    return this.totalBefore - nodes.slice(firstIdx).reduce((sum, node) => sum + (node.locked ? 0 : node.tokens), 0)
   }
 
   /** @returns {number} its size after every mark. */
@@ -260,7 +263,7 @@ export class CurationPlan {
         lines.push(`${prefix}${position + 1} ${this.applyAction(action)}`)
       } catch (error) {
         failed?.(position + 1)
-        lines.push(`${prefix}${position + 1} ${ROOM[this.snapshot.lang].failed(error instanceof Error ? error.message : String(error))}`)
+        lines.push(`${prefix}${position + 1} ${ROOM.failed(error instanceof Error ? error.message : String(error))}`)
       }
     }
     lines.push(this.statusLine())
@@ -350,7 +353,7 @@ export class CurationPlan {
     const t = this.text
     const { snapshot } = this
     const { nodes, segments, firstIdx, protectedFromIdx } = snapshot
-    const { quote, colon } = INDEX[snapshot.lang]
+    const { quote, colon } = INDEX
     const lines = [this.statusLine(), checkNotes(this), t.preview].filter(Boolean)
     if (this.notesPlaced) lines.push(`[${t.notes}] ${fmtCompact(this.notesTokens)}${colon}${quote(oneLine(this.notes, 160))}`)
     if (firstIdx > 0) lines.push(`[${t.systemPrompt}] ${t.kept} ${fmtCompact(snapshot.headTokens)}`)
@@ -396,11 +399,10 @@ export class CurationPlan {
     const projected = this.projectedTotal()
     const growth = this.growth(projected)
     if (growth) {
-      const space = this.snapshot.lang === 'en' ? ' ' : ''
-      if (growth.blocked) return growth.warning + space + this.text.blocked
+      if (growth.blocked) return `${growth.warning} ${this.text.blocked}`
       if (this.growthAsked?.projected !== projected || this.growthAsked.reply === reply) {
         this.growthAsked = { projected, reply }
-        return growth.warning + space + this.text.confirm
+        return `${growth.warning} ${this.text.confirm}`
       }
     }
     this.committed = true

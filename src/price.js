@@ -24,6 +24,7 @@
  */
 
 import { routeName } from './route.js'
+import { wideIn } from './text.js'
 
 /** Before anything was learned: DSH's price for Latin text, and tokens per character of other scripts (Chinese on DeepSeek: 0.64 to 0.8). */
 const DEFAULT = Object.freeze({ latin: 1, wide: 0.75 })
@@ -48,13 +49,6 @@ const TRUST = 1000
 const TOOLS = -1
 
 const within = ([low, high], value) => Math.min(high, Math.max(low, value))
-
-/** Characters of other than Latin scripts, which DSH counts as a quarter of a token like any other. */
-function wideIn(text) {
-  let count = 0
-  for (let index = 0; index < text.length; index += 1) if (text.charCodeAt(index) >= 0x370) count += 1
-  return count
-}
 
 /** @param {any} block - an image block. @returns {number} about what a model counts for it. */
 function imageTokens({ attachment, offloaded }) {

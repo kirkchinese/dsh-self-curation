@@ -15,25 +15,24 @@ import { carriers, notesWithout, withNotes } from './notes.js'
 import { TOO_SMALL } from './policy.js'
 import { headerAfterSwitch } from './route.js'
 import { replaceRanges } from './transaction.js'
+import { LOCAL } from './local.js'
 import { ARCHIVE, RESULT } from './prompts.js'
 
 /** Render history as quoted material. Never promote reasoning or replay a tool call as an action. */
-function originalContent(session, replacementSeq, lang) {
-  const t = ARCHIVE[lang]
-  const roles = ROLE[lang] ?? ROLE.zh
+function originalContent(session, replacementSeq) {
   const content = []
   const text = (value) => {
     if (content.at(-1)?.type === 'text') content.at(-1).text += value
     else content.push({ type: 'text', text: value })
   }
-  text(RESULT[lang].restored)
+  text(RESULT.restored)
   // The notes stay in front of the passage, unless they are outdated: before rc.5 every curation left its own.
   const notes = carriers(session).at(-1)
   if (notes?.seq === replacementSeq) text(`\n\n${notes.block}`)
   for (const { seq, message } of originalMessages(session, [{ seq: replacementSeq }])) {
     const role = message.role === 'user' && message.source.kind !== 'user' ? 'context' : message.role
-    const failed = message.isError ? t.failed : ''
-    text(`\n\n#${seq} ${roles[role]}${role === 'tool' ? ` ${message.toolCallId}${failed}` : ''}\n`)
+    const failed = message.isError ? ARCHIVE.failed : ''
+    text(`\n\n#${seq} ${ROLE[role]}${role === 'tool' ? ` ${message.toolCallId}${failed}` : ''}\n`)
     for (const block of message.content) {
       switch (block.type) {
         case 'text':
@@ -44,7 +43,7 @@ function originalContent(session, replacementSeq, lang) {
           content.push(block)
           break
         case 'tool-call':
-          text(`\n${t.call} ${block.id}: ${block.name}(${block.arguments})`)
+          text(`\n${ARCHIVE.call} ${block.id}: ${block.name}(${block.arguments})`)
           break
         case 'tool-addition':
         case 'tool-removal':
@@ -216,11 +215,10 @@ async function perform({ ctx, engine, sessionId, record, mark }, agent, signal, 
   const header = session.requestHeader()
   if (!header) return missing
   const { provider, model } = header.config
-  const lang = record.lang ?? engine.roomLanguage(session)
   const item = undo ? undefined : {
     provider, model, seqs: [target.replacementSeq],
-    content: originalContent(session, target.replacementSeq, lang),
-    summary: [{ type: 'text', text: ARCHIVE[lang].restored }],
+    content: originalContent(session, target.replacementSeq),
+    summary: [{ type: 'text', text: LOCAL[engine.replyLanguage(session)].restored }],
   }
   const next = headerAfterSwitch(header, agent.model?.current())
   const policy = await engine.policyFor(agent, next, signal).catch(error => {
