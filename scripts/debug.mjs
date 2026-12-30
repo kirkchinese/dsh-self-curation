@@ -11,9 +11,10 @@ const help = `node debug.mjs list                         Last 20 curations; ope
 node debug.mjs show <id|latest>             Steps, marks and interviews.
 node debug.mjs show <id|latest> --step 3    Full step, counted across rounds.
 node debug.mjs show <id|latest> --instruction
-node debug.mjs ask <id|latest> "question" [--wait 600]   Here latest is the latest one that is open.
+node debug.mjs ask <id|latest> ["question"] [--wait 600]   The usual questions, or yours. Here latest is the latest one that is open.
 Use an id prefix. --json returns data. --dir overrides $DSH_HOME/data/self-curation (default ~/.dsh/data/self-curation).
-Only ask needs DSH and debug mode. Questions and answers are saved in the curation record.`
+Only ask needs DSH and debug mode, and only ask sends a request: the model rereads its whole context for it.
+Questions and answers are saved in the curation record. Check what it says against show: a model can misremember.`
 const load = async path => JSON.parse(await readFile(path, 'utf8'))
 const optional = path => load(path).catch(error => {
   if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error
@@ -122,7 +123,7 @@ async function mailboxes(root) {
 }
 
 async function ask(dir, id, question, wait) {
-  if (!question || question.length > 4000) throw new Error('Enter a question of 1 to 4000 characters.')
+  if (question !== undefined && (!question || question.length > 4000)) throw new Error('Enter a question of 1 to 4000 characters, or none for the usual ones.')
   if (!Number.isFinite(wait) || wait <= 0) throw new Error('Use --wait with a positive number of seconds.')
   const uuid = randomUUID()
   const input = join(dir, `ask-${uuid}.json`)
@@ -154,7 +155,7 @@ async function main() {
   } })
   const [action, prefix, question] = positionals
   if (!action || values.help) return console.log(help)
-  if (!['list', 'show', 'ask'].includes(action) || positionals.length !== ({ list: 1, show: 2, ask: 3 })[action]) throw new Error(help)
+  if (!['list', 'show', 'ask'].includes(action) || !({ list: [1], show: [2], ask: [2, 3] })[action].includes(positionals.length)) throw new Error(help)
   const dir = values.dir ?? join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'data', 'self-curation')
   const boxes = await mailboxes(join(dir, 'debug'))
   const live = boxes.filter(({ ready }) => running(ready.pid))
@@ -181,7 +182,7 @@ async function main() {
   if (action === 'show') return print(show(await load(file.path), open(file.id), values))
   const box = open(file.id)
   if (!box) throw new Error('This curation is no longer open. Run list to choose an open id or curate again.')
-  const result = await ask(box, file.id, question.trim(), Number(values.wait))
+  const result = await ask(box, file.id, question?.trim(), Number(values.wait))
   if (result.error) process.exitCode = 1
   print(values.json ? result : result.error ? `Error: ${result.error} Check show before retrying.` : result.answer)
 }

@@ -14,7 +14,7 @@
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-想固定在某个版本，在后面加上标签，例如 `github:kirkchinese/dsh-self-curation#v1.0.0-rc.9`。
+想固定在某个版本，在后面加上标签，例如 `github:kirkchinese/dsh-self-curation#v1.0.0-rc.10`。
 
 第一次装不用重启 DSH，刷新网页后，输入框旁会出现「整理」。
 
@@ -88,10 +88,11 @@ DSH 自带的压缩仍在原处：整理没成功、上下文又接近上限时�
 
 ## 调试模式
 
-想知道模型觉得这套整理好不好用，可以直接问它。在设置的「高级」里打开「调试模式」，之后每次整理完，插件会在后台问刚整理完的那个模型几个问题：哪句说明难懂，查了什么、查到没有，最拿不准什么，有什么想做却做不到；以前整理过的，还会问上次留下的够不够用。对话不用等它。展开那次整理就能看到回答，还能接着问。
+想知道模型觉得这套整理好不好用，可以直接问它。在设置的「高级」里打开「调试模式」，插件就会留着最近 5 次整理时模型看到的全部内容。**不问就不会发请求。** 展开那次整理，自己写一句，或者点「问常用的几个」：哪句说明难懂，查了什么、查到没有，最拿不准什么，有什么想做却做不到；以前整理过的，还会问上次留下的够不够用。对话不受影响。
 
 - 它带着整理时看到的全部内容回答，所以每问一次都要把那些内容重读一遍；刚整理完、缓存还在时便宜得多。
-- 所有对话合起来，能问最近 5 次整理；重启 DSH 或关掉调试模式后就不能再问了。问过的都留在整理记录里。
+- 所有对话合起来留 5 次；重启 DSH 或关掉调试模式后就不能再问了。问过的都留在整理记录里。
+- 它说的要和记录对一下。我们试的时候，有个模型说某一步失败了，记录里并没有那一步。
 - 也可以让别的 AI 来问，一条命令拿到回答：
 
 ```sh
@@ -99,10 +100,11 @@ cd "${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@kirkchinese/dsh-self-cura
 node scripts/debug.mjs list                    # 最近的整理，写着 open 的还能问
 node scripts/debug.mjs show latest             # 每一步想了什么、发了什么、得到什么、花了多少（摘要）
 node scripts/debug.mjs show latest --step 3    # 第 3 步的全文
-node scripts/debug.mjs ask latest "问题"        # 问还能问的最近一次，等到有回答再返回
+node scripts/debug.mjs ask latest              # 问最近一次常用的几个问题，等到有回答再返回
+node scripts/debug.mjs ask latest "问题"        # 问自己的问题
 ```
 
-`list` 和 `show` 只读记录，不开调试模式也能用。
+`list` 和 `show` 只读记录，不发请求，不开调试模式也能用。
 
 ## 它是怎么做的
 

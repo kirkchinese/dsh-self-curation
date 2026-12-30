@@ -24,7 +24,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { CurationPlan } from './plan.js'
 import { NOTES_LIMIT } from './model-request.js'
-import { bareNotes, isRemark } from './notes.js'
+import { bareNotes, isRemark, notesIn } from './notes.js'
 import { extractCommands } from './protocol.js'
 import { INDEX, INSTRUCTION, PLAN, REPLY, ROOM, curationLine, instruction } from './prompts.js'
 import { nodeBySeq, nodeText, rangeBySeq, renderIndex, renderNodes } from './snapshot.js'
@@ -63,7 +63,7 @@ function buildInstruction({ plan, view, successor, led, automatic, round, contin
   return instruction({
     status, total: plan.totalBefore, constant: plan.fixedTokens, window: policy.window, incoming: policy.incomingTokens > 0, ahead: excerpt(ahead),
     auto: automatic ? policy.threshold : undefined, fit: plan.totalBefore >= goesOnIn ? goesOnIn : undefined, dsh: policy.compactsAt ?? null, successor, led, trigger, wish: note || undefined,
-    notes: newNotes, earlier: priorNotes?.earlier && carrier ? { time: priorNotes.time, seq: carrier.seq } : undefined, asOf: newNotes && plan.writtenAt ? plan.notesTime : undefined, fixed: !!fixedNotes, points: points.slice(-16000) || undefined,
+    notes: newNotes, earlier: priorNotes?.earlier && carrier ? notesIn(blocksText(carrier.message.content))?.block.split('\n')[0] : undefined, asOf: newNotes && plan.writtenAt ? plan.notesTime : undefined, fixed: !!fixedNotes, points: points.slice(-16000) || undefined,
     again: continuation ? { ...continuation, round } : null, removed: boundary >= 0, memory,
     images: snapshot.nodes.some(({ locked, message }) => !locked && message?.content.some(({ type }) => type === 'image')),
     originals: plan.canRecall ? 'recall' : archived ? 'archive' : 'log', useTool, returnOnFull,

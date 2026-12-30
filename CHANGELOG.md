@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-rc.10 (2026-12-30)
+
+- Debug mode asks nothing by itself any more. It keeps what the model had in front of it during the latest five curations, and a request is only sent when somebody asks, in the panel or with `scripts/debug.mjs ask`. Without a question of your own, that puts the usual ones.
+- The instruction for a curation settles what five models were unsure about when we asked them after a test: where the earlier notes stand, whether to add to an old summary or to write it anew, how much to say about a mistake in something that is over, and that the next message needn't go into the notes. It also says that `view` takes a range of messages.
+
 ## 1.0.0-rc.9 (2026-12-30)
 
 - The instruction for a curation now says that it goes both ways. Work you have come back to, after an earlier curation shortened or dropped it, gets its details back from the log, and the model is told to open the old summary before it writes anything, because a summary can't tell what it left out. GPT, Claude Opus and DeepSeek Flash did this before; in a test with eight wishes that the old summary didn't mention, Kimi now found all of them in 3 of 3 runs instead of 1 of 3, and Claude Haiku in 3 of 4 instead of 1 of 6.

@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
 
     const PACKAGE = '@kirkchinese/dsh-self-curation'
     /** Replacing the package brings a new page at once, but DSH keeps the other half until it restarts. */
-    const VERSION = '1.0.0-rc.9'
+    const VERSION = '1.0.0-rc.10'
     const ROW_ID = 'self-curation-engine'
     const TAB_ID = PACKAGE
     const TAB_KIND = 'self-curation'
@@ -244,8 +244,8 @@ window.__ModuleLoader__.load({
         save: '保存', saving: '保存中…', savedConfig: '已保存', discard: '放弃修改', reset: '恢复默认',
         refused: '保存失败。请检查数值或刷新后重试。', readOnly: '当前配置只能查看。', invalid: '请检查：',
         range: (min, max) => `请输入 ${min} 到 ${max} 之间的数值。`, least: n => `请输入不小于 ${n} 的整数。`, lessMargin: '额外预留太大，没有给整理留出空间，请调小。',
-        interview: '问问整理的模型', askedAuto: '整理完自动问的', autoTopics: ['哪句说明难懂', '查了什么，查到没有', '最拿不准什么', '想做却做不到的', '上次整理留下的够不够用'],
-        ask: '问', askMore: '接着问它', asking: '正在等它回答…', askCost: '每问一次，它都要把整理时的上下文重读一遍；缓存还在时便宜得多。', askClosed: '现在问不了了：只留着最近 5 次整理，重启 DSH 或关掉调试模式后也会清掉。',
+        interview: '问问整理的模型', usual: '常用的几个问题', usualTopics: ['哪句说明难懂', '查了什么，查到没有', '最拿不准什么', '想做却做不到的', '上次整理留下的够不够用'],
+        ask: '问', askUsual: '问常用的几个', askWhat: '想问它什么', asking: '正在等它回答…', askCost: '不问就不会发请求。每问一次，它都要把整理时的上下文重读一遍；缓存还在时便宜得多。', askClosed: '现在问不了了：只留着最近 5 次整理，重启 DSH 或关掉调试模式后也会清掉。',
         read: (all, cached, out) => `读 ${all}（缓存 ${cached}），写 ${out}`,
         advanced: '高级', example: '示例（1M 上下文）', threshold: n => `上下文用到 ${n} 时整理`,
         fixed: n => `按固定值 ${n} token 触发，优先于百分比`, limited: n => `最多留 ${n} token 给整理，优先于百分比`, actual: n => `实际在约 ${n} token 时整理。`,
@@ -270,7 +270,7 @@ window.__ModuleLoader__.load({
           requestRatio: ['模型可以从多少开始申请'], roomFull: ['整理空间用完时', '两种方式都保留已做的改动。继续整理会清掉整理时的往来；直接放行会回到对话。'],
           archiveLimitMB: ['存档空间上限', '所有对话共用，0 表示不限。'], model: ['整理用的模型', '默认沿用对话的模型和缓存。'],
           thresholdTokens: ['固定整理线', '设为 0 时由百分比和预留上限决定。'], subagents: ['自动整理子智能体对话', '跟随父对话：父对话自动整理时才整理。'], archive: ['存档原文', '关闭后，新原文只保留在对话记录里。'],
-          debug: ['调试模式', '每次整理完，在后台问那个模型几个问题：哪里难懂，什么没做成。最近 5 次还能接着问，直到 DSH 重启。每次整理多一次请求。'],
+          debug: ['调试模式', '留着最近 5 次整理时的上下文，可以回头问那个模型：哪里难懂，什么没做成。有人问才发请求；重启 DSH 后清掉。'],
           protectTailTokens: ['另外保留最近多少内容', '最新的提问和还没读过的工具结果默认保留，单条特别长的消息除外。'],
           segmentTokens: ['长对话分段大小', '把过长的一轮对话分成小段，便于单独整理。'], minRoomRatio: ['空间不足时折叠长消息', '剩余空间低于窗口的这个比例，而且不到预留的三分之一时，模型先看首尾，按需读全文。'],
           maxRounds: ['最多整理几轮', '一轮没整理完，先保留已做的改动再继续。'], maxSteps: ['每轮最多请求模型几次'],
@@ -341,8 +341,8 @@ window.__ModuleLoader__.load({
         save: 'Save', saving: 'Saving…', savedConfig: 'Saved', discard: 'Discard changes', reset: 'Reset', refused: 'Could not save. Check the values or refresh and try again.',
         readOnly: 'These settings are read-only.', invalid: 'Check: ',
         range: (min, max) => `Enter a value from ${min} to ${max}.`, least: n => `Enter a whole number of at least ${n}.`, lessMargin: 'This leaves no room for curation. Enter a smaller value.',
-        interview: 'Ask the model that curated', askedAuto: 'Asked automatically after the curation', autoTopics: ['what was hard to follow', 'what it looked up, and whether it found it', 'what it was least sure about', 'what it wanted to do and couldn’t', 'whether the last curation had left enough'],
-        ask: 'Ask', askMore: 'Ask it something else', asking: 'Waiting for its answer…', askCost: 'For every question it rereads the context it had during the curation, which costs much less while the cache is alive.', askClosed: 'It can’t be asked any more: only the last five curations are kept for that, until DSH restarts or debug mode is turned off.',
+        interview: 'Ask the model that curated', usual: 'The usual questions', usualTopics: ['what was hard to follow', 'what it looked up, and whether it found it', 'what it was least sure about', 'what it wanted to do and couldn’t', 'whether the last curation had left enough'],
+        ask: 'Ask', askUsual: 'Ask the usual questions', askWhat: 'What do you want to ask?', asking: 'Waiting for its answer…', askCost: 'Nothing is sent unless you ask. For every question it rereads the context it had during the curation, which costs much less while the cache is alive.', askClosed: 'It can’t be asked any more: only the last five curations are kept for that, until DSH restarts or debug mode is turned off.',
         read: (all, cached, out) => `${all} read (${cached} cached), ${out} written`,
         advanced: 'Advanced', example: 'Example (1M context)', threshold: n => `Curate at ${n} of context`,
         fixed: n => `Fixed trigger of ${n} tokens overrides this percentage`, limited: n => `The limit of ${n} tokens for curation overrides this percentage`, actual: n => `Curation starts at about ${n} tokens.`,
@@ -367,7 +367,7 @@ window.__ModuleLoader__.load({
           requestRatio: ['When the model can ask'], roomFull: ['When curation space runs out', 'Both keep changes. Continue clears the working dialogue; return goes straight back to chat.'],
           archiveLimitMB: ['Archive limit', 'Shared across conversations. Set to 0 for no limit.'], model: ['Curation model', 'Use the same model by default to reuse cached context.'],
           thresholdTokens: ['Fixed trigger', 'Set to 0 to go by the percentage and the space limit.'], subagents: ['Auto-curate subagent conversations', 'Only when the conversation that started them is curated automatically.'], archive: ['Archive originals', 'When off, new originals stay only in the conversation log.'],
-          debug: ['Debug mode', 'After each curation, ask the model in the background how it went: what was hard to follow, what it couldn’t do. You can go on asking about the last five until DSH restarts. Takes one more request per curation.'],
+          debug: ['Debug mode', 'Keeps what the model had in front of it during the last five curations, so that you can ask it how they went: what was hard to follow, what it couldn’t do. Nothing is sent unless somebody asks. Gone when DSH restarts.'],
           protectTailTokens: ['Extra recent content to keep', 'The latest question and unread tool results are kept by default, except for unusually large messages.'],
           segmentTokens: ['Passage size', 'Split long turns into passages the model can curate individually.'], minRoomRatio: ['Fold long messages', 'When less than this share of the window is free, and less than a third of the space kept for curation, show the ends first. The model can read more on demand.'],
           maxRounds: ['Maximum rounds', 'Keep changes between rounds of an unfinished curation.'], maxSteps: ['Model calls per round'],
@@ -593,20 +593,23 @@ window.__ModuleLoader__.load({
       // What is there stays while the next answer is fetched.
       const known = useRef([])
       if (value) known.current = value.interview ?? []
-      const ask = () => action.run(async () => {
-        await app.api.request({ action: 'ask', sessionId, id, question: question.trim() })
-        setQuestion('')
+      /** Without words of one's own, the usual questions. */
+      const ask = words => action.run(async () => {
+        await app.api.request({ action: 'ask', sessionId, id, question: words })
+        if (words) setQuestion('')
       })
+      const topics = n => t.usualTopics.slice(0, n).map((topic, i) => `${i + 1} ${topic}`).join(' · ')
       const cost = ({ usage: u, durationMs }) => u && note([t.read(tokens((u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0)), tokens(u.cacheReadTokens ?? 0), tokens(u.outputTokens ?? 0)),
         t.duration(Math.max(1, Math.round((durationMs ?? 0) / 1000)))].join(' · '))
       return div('scx-box scx-stack', div('scx-label', t.interview),
-        known.current.map(({ by, question: asked, answer, error, ...rest }, index) => h('div', { key: index, className: 'scx-stack' },
-          by === 'auto' ? note(`${t.askedAuto} · ${t.autoTopics.slice(0, /^5\. /m.test(asked) ? 5 : 4).map((topic, n) => `${n + 1} ${topic}`).join(' · ')}`) : div('scx-label', asked),
+        known.current.map(({ usual, question: asked, answer, error, ...rest }, index) => h('div', { key: index, className: 'scx-stack' },
+          usual ? div('', div('scx-label', t.usual), note(topics(/^5\. /m.test(asked) ? 5 : 4))) : div('scx-label', asked),
           answer ? passage(t.interview, answer) : div('scx-error', error), cost(rest))),
         s.asking && div('scx-inline', h(StateDot, { state: 'ongoing' }), t.asking),
         s.open ? h(React.Fragment, null,
-          div('scx-row', h(Input, { value: question, placeholder: t.askMore, 'aria-label': t.askMore, disabled: action.busy, onChange: e => setQuestion(e.target.value) }),
-            h(Button, { size: 'sm', variant: 'outline', disabled: action.busy || s.asking || !question.trim(), onClick: ask }, t.ask)), note(t.askCost)) : note(t.askClosed),
+          div('scx-row', h(Input, { value: question, placeholder: t.askWhat, 'aria-label': t.askWhat, disabled: action.busy, onChange: e => setQuestion(e.target.value) }),
+            h(Button, { size: 'sm', variant: 'outline', disabled: action.busy || s.asking || !question.trim(), onClick: () => ask(question.trim()) }, t.ask),
+            !known.current.some(({ usual }) => usual) && h(Button, { size: 'sm', variant: 'outline', disabled: action.busy || s.asking, title: topics(5), onClick: () => ask() }, t.askUsual)), note(t.askCost)) : note(t.askClosed),
         action.error)
     }
 

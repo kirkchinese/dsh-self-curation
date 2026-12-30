@@ -14,7 +14,7 @@ Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1). In Plugins → Add plu
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.9`.
+To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.10`.
 
 The first installation needs no restart. Refresh the page, and Curate appears next to the message box.
 
@@ -88,10 +88,11 @@ When the model has asked, the plugin checks again at the end of the turn. Curati
 
 ## Debug mode
 
-If you want to know what the model thinks of the curation, ask it. Turn on “Debug mode” under Advanced in the settings. After each curation the plugin then asks the model that has just done it, in the background: what was hard to follow, what it looked up and whether it found it, what it was least sure about, what it wanted to do and couldn't, and, if the conversation had been curated before, whether that curation had left enough. The conversation doesn't wait for this. Open the curation to read the answers and to ask more.
+If you want to know what the model thinks of a curation, ask it. Turn on “Debug mode” under Advanced in the settings, and the plugin keeps what the model had in front of it during the latest five curations. **Nothing is sent unless somebody asks.** Open the curation and write a question of your own, or select Ask the usual questions: what was hard to follow, what it looked up and whether it found it, what it was least sure about, what it wanted to do and couldn't, and, if the conversation had been curated before, whether that curation had left enough. The conversation isn't affected.
 
 - It answers with everything it had in front of it during the curation, so each question rereads all of that. It costs much less right afterwards, while the cache is alive.
-- The latest five curations of all conversations together can be asked, until DSH restarts or debug mode is turned off. What was asked and answered stays in the records.
+- The five are of all conversations together, and can be asked until DSH restarts or debug mode is turned off. What was asked and answered stays in the records.
+- Check what it says against the record. In our tests, one model described a failure that had never happened.
 - Another AI can ask as well, and gets the answer from one command:
 
 ```sh
@@ -99,10 +100,11 @@ cd "${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@kirkchinese/dsh-self-cura
 node scripts/debug.mjs list                    # recent curations; those marked open can be asked
 node scripts/debug.mjs show latest             # what it thought, sent and got in each step, in short, and what that cost
 node scripts/debug.mjs show latest --step 3    # step 3 in full
-node scripts/debug.mjs ask latest "question"   # asks the latest open one, and returns once there is an answer
+node scripts/debug.mjs ask latest              # the usual questions about the latest one; returns once there is an answer
+node scripts/debug.mjs ask latest "question"   # your own question
 ```
 
-`list` and `show` only read the records and work without debug mode.
+`list` and `show` only read the records. They send nothing and work without debug mode.
 
 ## How it works
 

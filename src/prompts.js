@@ -10,7 +10,7 @@
  * | instruction | the last message of a curation call   | a curation starts                                 | the curation ends        |
  * | ROOM, PLAN  | results inside a curation             | after each reply                                  | the curation ends        |
  * | RESULT      | the message that replaces a range     | a curation is applied                             | the range is curated again |
- * | DEBUG       | a question after curation             | debug mode is on                                  | the interview ends       |
+ * | DEBUG       | a question after a curation           | somebody asks, in debug mode                      | the interview ends       |
  * | RECALL      | the result of recall_context          | the model called it                               | the next curation        |
  *
  * How they are written: someone who knows the job explains it to a colleague. Where the model stands, what the
@@ -152,7 +152,7 @@ export const INSTRUCTION = {
 
   ahead: text => `## The message that comes next
 
-The conversation goes on with this message after the curation, so don't answer it here. You see it now because it tells you what you'll need.
+The conversation goes on with this message after the curation, so don't answer it here, and there's no need to repeat it in the notes. You see it now because it tells you what you'll need.
 
 <next_message>
 ${text}
@@ -191,12 +191,12 @@ With a short message it's the other way round. Shortening a few hundred tokens f
 Write in the language of the conversation, even though this text and its example are in English.`,
   notesRole: `**The notes** are the first thing you'll read afterwards, and they are carried over exactly as you write them. They're for what is current: what the user wants, what you're working on and how far it is, what has been checked and what is only assumed, the next steps with the details they need, what is open or waiting, and agreements that still hold. Put in the thing itself and not where it was. "The three paths from the list above" is worth nothing once the list is a summary.`,
   writeNotes: `There are none yet. If you send notes a second time, they replace the first ones, because there is only one version.`,
-  renewNotes: (time, seq) => `The present ones are from the last curation (${time}, at the beginning of seq ${seq}). If nothing in them has changed, leave them. Otherwise write them anew and complete, with everything that still holds, because the new version replaces the old one.`,
-  keepNotes: (older, asOf) => `This time they are already there: the notes above were written ${asOf ? `with the request, at ${asOf}, so they don't know what has happened since` : 'for this curation'}. ${older ? `They'll take the place of those from the last one (${older.time}, at the beginning of seq ${older.seq}). Compare the two once, because whatever still holds in the old notes and isn't in the ones above would be gone. ` : ''}If something is missing or has changed, send the notes again, complete, and they replace the ones above. Otherwise there's nothing to send.`,
-  fixedNotes: older => `This time the user has edited the notes above, and they're carried over as they stand${older ? `, in place of those from the last curation (${older.time}, at the beginning of seq ${older.seq}). Compare the two once, because whatever still holds in the old notes and isn't in the ones above would be gone` : ''}. If there's something to add, send only the addition. It goes below the user's text, and sending another one replaces it.`,
+  renewNotes: title => `The present ones are from the last curation and stand in the context under ${title}. If nothing in them has changed, leave them. Otherwise write them anew and complete, with everything that still holds, because the new version replaces the old one.`,
+  keepNotes: (older, asOf) => `This time they are already there: the notes above were written ${asOf ? `with the request, at ${asOf}, so they don't know what has happened since` : 'for this curation'}. ${older ? `They'll take the place of those from the last one, which stand in the context under ${older}. Compare the two once, because whatever still holds in the old notes and isn't in the ones above would be gone. ` : ''}If something is missing or has changed, send the notes again, complete, and they replace the ones above. Otherwise there's nothing to send.`,
+  fixedNotes: older => `This time the user has edited the notes above, and they're carried over as they stand${older ? `, in place of those from the last curation, which stand in the context under ${older}. Compare the two once, because whatever still holds in the old notes and isn't in the ones above would be gone` : ''}. If there's something to add, send only the addition. It goes below the user's text, and sending another one replaces it.`,
   // Which content that is, and how to write it, are rules of the memory. They are not repeated here.
   memory: `There is also a long-term memory, which later conversations can read, and which has its own rules for what belongs in it. If something here does and hasn't been written there yet, list it at the end of the notes under "To be written to long-term memory", one item per line. It can't be written during a curation, and the list is what reminds you afterwards. Take out what has been written, and leave the heading out if there's nothing.`,
-  summaries: `**Summaries** are for what has happened. Afterwards a summary is simply what you believe happened, so it mustn't say more than the original did. A proposal stays a proposal, something untested stays untested, and a yes or no to one thing isn't a rule for the next. If you notice a mistake or draw a new conclusion while you're going through all this, put it in the notes and say that it's from now.`,
+  summaries: `**Summaries** are for what has happened. Afterwards a summary is simply what you believe happened, so it mustn't say more than the original did. A proposal stays a proposal, something untested stays untested, and a yes or no to one thing isn't a rule for the next. If you notice a mistake or draw a new conclusion while you're going through all this, put it in the notes and say that it's from now. Where the matter itself is over, a sentence with the seq is enough.`,
   words: `Where **the exact words** count, as with something the user said, an error, a command or a number, quote instead of retelling. The quotes field copies the lines from the original for you, so nothing gets mistyped. Give paths and ids in full, because a shortened one can't be searched for. What already stands in the notes, or in a message that stays, doesn't need to be said again.`,
   drift: `Before you shorten an earlier summary, look at its original where it matters, because a summary of a summary drifts.`,
 
@@ -218,7 +218,7 @@ Write in the language of the conversation, even though this text and its example
   byText: `Write each command on a line of its own as <curate>{…}</curate>, outside code blocks. Tools don't run during a curation.`,
   find: `searches what was taken out earlier and shows the lines that match, long ones shortened. Of what is still in the context it only says where it stands. | separates alternatives. What isn't found as written is looked for without punctuation and spaces, then as separate words on one line.`,
   read: `shows one original message; without lines, all of it.`,
-  view: `lists the messages in segments, and opens an earlier summary down to its originals: the beginning of everything that was said, and one line for each run of tools. read shows any of them in full.`,
+  view: `lists the messages in segments, or those from from_seq to to_seq, and opens an earlier summary down to its originals: the beginning of everything that was said, and one line for each run of tools. read shows any of them in full.`,
   recall: `shows a checkpoint; without a number, the list of them.`,
   index: `shows the list of segments again.`,
   noteOp: `writes the notes.`,
@@ -231,7 +231,7 @@ Every action in mark names a range and says what becomes of it. Each of them suc
 
 - summarize puts your text and its quotes in its place. They have to be shorter than the range. If they aren't, the range stays as it was, and done doesn't wait for it. A range with an earlier summary in it is measured by the originals behind that summary, so it may grow again.
 - drop removes it. text says in a few words what was there.
-- add leaves an earlier summary as it is and puts your text below it. The range is that one summary.
+- add leaves an earlier summary as it is and puts your text below it. The range is that one summary. It's for a summary that only lacks something; one that is out of date is better written anew with summarize.
 - keep takes back every mark that touches the range.
 
 A new mark takes the place of any earlier one it touches, as a whole, so don't mark part of a range again.
@@ -310,7 +310,7 @@ function commandList(useTool) {
  * @param {string} [d.wish] - what they asked for, in their words.
  * @param {string} [d.notes] - notes written with the request, or in an earlier round.
  * @param {string} [d.asOf] - when they were written, if that was with the request.
- * @param {{ time: string, seq: number }} [d.earlier] - the notes of the last curation, and where they are; without `d.notes` they still count.
+ * @param {string} [d.earlier] - the heading that the notes of the last curation stand under in the context; without `d.notes` they still count.
  * @param {boolean} [d.fixed] - a person edited them in the panel.
  * @param {string} [d.points] - checkpoints since the last curation.
  * @param {{ round: number, reason: string, applied: number, failed?: number, before: number } | null} d.again - set from round 2 on.
@@ -326,7 +326,7 @@ function commandList(useTool) {
  */
 export function instruction(d) {
   const t = INSTRUCTION
-  const [notes, noteStep] = d.fixed ? [t.fixedNotes(d.earlier), t.noteStep.add] : d.notes ? [t.keepNotes(d.earlier, d.asOf), t.noteStep.check] : d.earlier ? [t.renewNotes(d.earlier.time, d.earlier.seq), t.noteStep.renew] : [t.writeNotes, t.noteStep.write]
+  const [notes, noteStep] = d.fixed ? [t.fixedNotes(d.earlier), t.noteStep.add] : d.notes ? [t.keepNotes(d.earlier, d.asOf), t.noteStep.check] : d.earlier ? [t.renewNotes(d.earlier), t.noteStep.renew] : [t.writeNotes, t.noteStep.write]
   const steps = [d.removed && t.lookUp(d.originals !== 'log'), noteStep, t.mark].filter(Boolean).map((text, index) => `${index + 1}. ${text}`)
   const auto = d.auto && fmtCompact(d.auto)
   const own = d.trigger === 'pressure' || d.trigger === 'idle'
@@ -505,7 +505,7 @@ export const FOLD = {
   marker: (seq, size, n) => `\n…[folded] seq ${seq} is about ${size} tokens; ${n} characters in the middle are left out here. Read them in parts with {"op":"read","seq":${seq}}.…\n`,
 }
 
-/** Debug mode: what the model that has just curated is asked. The first question comes with the opening, later ones as they are. */
+/** Debug mode: how the model that curated is asked. The first question comes with the opening, later ones as they are; `questions` are the usual ones. */
 export const DEBUG = {
   opening: question => `The curation is over, and this is no part of it any more. The user has turned on debug mode, because they or the people who work on this tool would like to know how it went, and you are the only one who has just done it from the inside.
 

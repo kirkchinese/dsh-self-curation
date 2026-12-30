@@ -15,21 +15,21 @@ const run = async (dir, ...args) => (await promisify(execFile)(process.execPath,
 const done = cmd({ op: 'done' })
 
 test('debug CLI lists, shows full steps and instructions and asks a live model', async t => {
-  const h = await makeHost({ script: [done, done, 'automatic answer', 'script answer', 'another answer'], curation: { debug: true } })
+  const h = await makeHost({ script: [done, done, 'usual answer', 'script answer', 'another answer'], curation: { debug: true } })
   t.after(() => h.dispose())
-  h.engine.interviews.headStart = 0
   await h.step()
   const { dataDir, interviews } = h.engine
   const { id } = await h.lastRecord()
-  await interviews.scenes.get(id).queue
   await interviews.pending
   const prefix = id.slice(0, 8)
+  assert.match(await run(dataDir, 'list'), / asked=0 open$/)
+  assert.equal(await run(dataDir, 'ask', prefix), 'usual answer')
   const record = await h.lastRecord()
   assert.match(await run(dataDir, 'list'), new RegExp(`^${prefix} .*fake .*→.* done .*steps=2 asked=1 open`))
   const show = await run(dataDir, 'show', 'latest')
   assert.match(show, /Step 1 +cached=\d+ new=0 out=500 +\d+\.\d+s/)
   assert.match(show, /Step 2/)
-  assert.match(show, /automatic answer/)
+  assert.match(show, /1\. Was there a sentence[^]*usual answer/)
   assert.deepEqual(JSON.parse(await run(dataDir, 'show', prefix, '--json')), record)
   assert.equal(await run(dataDir, 'show', prefix, '--instruction'), record.rounds[0].transcript[0].text.trimEnd())
   assert.ok((await run(dataDir, 'show', prefix, '--step', '1')).includes(record.rounds[0].transcript[2].text))
@@ -66,21 +66,19 @@ test('debug CLI distinguishes disabled, dead and expired and still reads old rec
 })
 
 test('debug CLI asks the latest curation that is open, and does not wait for a DSH that has left', async t => {
-  const h = await makeHost({ script: [done, done, 'auto', () => new Promise(() => {})], curation: { debug: true }, idle: true })
+  const h = await makeHost({ script: [done, done, () => new Promise(() => {})], curation: { debug: true }, idle: true })
   t.after(() => h.dispose())
   const { engine } = h
-  engine.interviews.headStart = 0
   await h.curate()
   const record = await h.lastRecord()
-  await engine.interviews.scenes.get(record.id).queue
   await engine.interviews.pending
   const newer = { ...record, id: randomUUID(), startedAt: new Date(Date.parse(record.startedAt) + 1000).toISOString() }
   await engine.records.save(newer)
   assert.match(await run(engine.dataDir, 'list'), new RegExp(`^${newer.id.slice(0, 8)} .* closed\n${record.id.slice(0, 8)} .* open$`))
   const started = Date.now()
   const waiting = assert.rejects(run(engine.dataDir, 'ask', 'latest', 'Anybody there?', '--wait', '12'), /turned off before the answer came/)
-  while (h.model.calls.length < 4) await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(h.model.calls[3].messages.at(-1).content[0].text, 'Anybody there?')
+  while (h.model.calls.length < 3) await new Promise(resolve => setTimeout(resolve, 20))
+  assert.match(h.model.calls[2].messages.at(-1).content[0].text, /Anybody there\?$/)
   Object.defineProperty(engine, 'curation', { value: { ...engine.curation, debug: false }, configurable: true })
   h.ctx.emit('loader/volatile-update')
   await waiting

@@ -20,7 +20,8 @@ const texts = h => h.messages().map(m => m.content.map(b => b.text ?? '').join('
 const all = h => texts(h).join('\n')
 const count = (h, text) => all(h).split(text).length - 1
 const blocks = h => (all(h).match(/^(?:\[(?:Notes|要点) \| |【整理要点 · )/gm) ?? []).length
-const prior = h => ({ time: notesIn(texts(h)[1]).time, seq: h.session.surface.nodes[1] })
+/** The heading over the notes that are in the context. */
+const prior = h => RESULT.notes(notesIn(texts(h)[1]).time)
 const notesHeading = INSTRUCTION.notes(ANY).split('\n')[0]
 const OLD = 'NOTES-OLD 当前焦点：交接表，下一份尚未回答。'
 const NEW = 'NOTES-NEW 当前焦点：通电记录；交接表已答完。'
@@ -35,11 +36,13 @@ const request = (h, id, target) => h.engine.handleRequest({ action: 'restore', s
 test('new notes take the place of the last ones, wherever the new marks are', on([first, reply(notes(NEW), mark(drop('S3')), DONE)], async h => {
   await h.curate()
   const [earlier] = await h.history()
-  const { time, seq } = prior(h)
+  const heading = prior(h)
   h.addTurn(9)
   await h.curate()
   const instruction = lastText(h.model.calls[1])
-  assert.ok(instruction.includes(INSTRUCTION.renewNotes(time, seq)))
+  assert.ok(instruction.includes(INSTRUCTION.renewNotes(heading)))
+  const { messages } = h.model.calls[1]
+  assert.ok(messages.slice(0, -1).some(({ content }) => content[0]?.text?.split('\n').includes(heading)), 'and that is where they stand')
   assert.ok(instruction.includes(`2. ${INSTRUCTION.noteStep.renew}`))
   assert.doesNotMatch(instruction, like(notesHeading), 'they stand in the context already')
   assert.equal(blocks(h), 1)
@@ -285,7 +288,7 @@ test('notes written again after others survive a passage restore', on([
 
 test('a request that only remarks on the notes leaves them and is listed with the checkpoints', on([reply(notes(`${OLD}${'补充。'.repeat(60)}`), mark({ action: 'summarize', segment: 'S1', text: 'X' }), DONE), reply(mark(drop('S3')), DONE)], async h => {
   await h.curate()
-  const { time, seq } = prior(h)
+  const heading = prior(h)
   h.agent.ctx = { get: key => key === 'tools' ? { register: () => () => {} } : undefined }
   h.engine.requests.attach(h.agent, 'idle')
   h.session.append('turn/start', { turn: 9 })
@@ -293,7 +296,7 @@ test('a request that only remarks on the notes leaves them and is listed with th
   await h.engine.requests.tool.execute({ notes: '[要点 | 12-28 21:15]\n要点不变', when: 'next_step' }, { agent: h.agent, signal: new AbortController().signal })
   await h.step([personSays('下一件')])
   const instruction = lastText(h.model.calls[1])
-  assert.match(instruction, like(INSTRUCTION.renewNotes(time, seq)))
+  assert.match(instruction, like(INSTRUCTION.renewNotes(heading)))
   assert.match(instruction, like(INSTRUCTION.points('#2 要点不变\n要点不变')), 'without the copied heading')
   assert.doesNotMatch(instruction, like(notesHeading))
   assert.equal(blocks(h), 1)

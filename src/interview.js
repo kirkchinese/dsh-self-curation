@@ -2,7 +2,6 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { BlockAssembler, LlmError, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { writePrivate } from './archive.js'
 import { stamp } from './history.js'
@@ -81,8 +80,6 @@ export class Interviews {
     this.engine = engine
     this.scenes = new Map()
     this.pending = Promise.resolve()
-    /** The conversation goes on right after a curation. Its request goes first, for a provider may take only one at a time. */
-    this.headStart = 3000
     this.configure()
   }
 
@@ -153,12 +150,11 @@ export class Interviews {
   }
 
   /**
-   * Hold on to what the model had in front of it at the end.
+   * Hold on to what the model had in front of it at the end. Nothing is sent before somebody asks.
    * @param {{ id: string, sessionId: string, startedAt: string, since?: object }} record - the curation.
    * @param {object} scene - its last request, with what came of it.
-   * @param {boolean} ask - put the usual questions. One that was stopped or failed is only asked by hand.
    */
-  keep({ id, sessionId, startedAt, since }, { messages, ...options }, ask) {
+  keep({ id, sessionId, startedAt, since }, { messages, ...options }) {
     const open = [...this.scenes.values()]
     if (open.length >= KEPT) {
       const { info, stop } = open.find(scene => !scene.asking) ?? open[0]
@@ -167,9 +163,8 @@ export class Interviews {
       this.engine.emitChange(info.sessionId)
     }
     const info = { id, sessionId, startedAt, model: options.model }
-    this.scenes.set(id, { info, messages, options, stop: new AbortController(), queue: Promise.resolve(), asking: 0 })
+    this.scenes.set(id, { info, since, messages, options, stop: new AbortController(), queue: Promise.resolve(), asking: 0 })
     this.publish()
-    if (ask) void this.ask(id, DEBUG.questions(since && { ...since, at: stamp(Date.parse(since.at)) }), 'auto')
   }
 
   summaries(records) {
@@ -179,28 +174,33 @@ export class Interviews {
     })
   }
 
-  /** Synchronous rejection lets the panel distinguish acceptance from the eventual answer. */
+  /**
+   * Put a question to the model, or the usual ones when none is given. Synchronous rejection lets the panel distinguish
+   * acceptance from the eventual answer.
+   */
   ask(id, question, by, sessionId) {
     const session = sessionId && this.engine.ctx.sessions.get(sessionId)
     const words = LOCAL[session ? this.engine.replyLanguage(session) : 'en']
     if (!this.dir) throw new Error(words.debugOff)
     const scene = this.scenes.get(id)
     if (!scene || sessionId && sessionId !== scene.info.sessionId) throw new Error(words.expired)
-    if (by !== 'auto' && (typeof question !== 'string' || !question.trim() || question.trim().length > 4000)) throw new Error(words.invalidQuestion)
-    question = question.trim()
+    const usual = question === undefined
+    if (!usual && (typeof question !== 'string' || !question.trim() || question.trim().length > 4000)) throw new Error(words.invalidQuestion)
+    const { since } = scene
+    question = usual ? DEBUG.questions(since && { ...since, at: stamp(Date.parse(since.at)) }) : question.trim()
+    const put = { by, ...(usual ? { usual } : {}), question }
     scene.asking++
     const { signal } = scene.stop
     scene.queue = scene.queue.then(async () => {
-      if (by === 'auto') await delay(this.headStart, undefined, { signal })
       const started = Date.now()
       const at = new Date(started).toISOString()
       let entry, result
       try {
         signal.throwIfAborted()
         result = await answer(this.engine.ctx.llm, scene, question, signal, words)
-        entry = { by, question, at, answer: result.answer, usage: result.usage, durationMs: Date.now() - started }
+        entry = { ...put, at, answer: result.answer, usage: result.usage, durationMs: Date.now() - started }
       } catch (error) {
-        entry = { by, question, at, error: message(error) }
+        entry = { ...put, at, error: message(error) }
       }
       signal.throwIfAborted()
       await this.engine.finishing(this.engine.records.save(scene.info, { entry, signal }))
@@ -212,7 +212,7 @@ export class Interviews {
       return entry
     }).catch(error => {
       if (!signal.aborted) this.engine.ctx.logger.warn(`self-curation: could not save an answer: ${message(error)}`)
-      return { by, question, at: new Date().toISOString(), error: message(error) }
+      return { ...put, at: new Date().toISOString(), error: message(error) }
     }).finally(() => {
       scene.asking--
       this.engine.emitChange(scene.info.sessionId)

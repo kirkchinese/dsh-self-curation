@@ -63,7 +63,7 @@ const base = {
 }
 const open = change => instruction({ ...base, ...change })
 const t = INSTRUCTION
-const earlier = { time: '12-28 21:15', seq: 40 }
+const earlier = '[Notes | 12-28 21:15]'
 
 test('the instruction says what is the case, and nothing that is not', () => {
   const again = { round: 2, reason: 'steps', applied: 3, failed: 1, before: 700000 }
@@ -88,11 +88,11 @@ test('the instruction says what is the case, and nothing that is not', () => {
     'a further round': [{ again }, [t.again(2, REASONS.steps, 3, 1, '700k', '546k')], []],
     'a message comes next': [{ incoming: true, ahead: 'NEXT-QUESTION' }, [t.ahead('NEXT-QUESTION'), t.size('546k', '36k', '1M', true)], []],
     'no notes': [{}, [t.writeNotes, `1. ${t.noteStep.write}`], ['<notes>']],
-    'the notes of the last curation': [{ earlier }, [t.renewNotes(earlier.time, earlier.seq), t.noteStep.renew], [t.writeNotes, '<notes>']],
-    'notes with the request': [{ notes: 'NEW-NOTES' }, [t.notes('NEW-NOTES'), t.keepNotes(), t.noteStep.check], [t.writeNotes, 'at the beginning of seq']],
+    'the notes of the last curation': [{ earlier }, [t.renewNotes(earlier), t.noteStep.renew], [t.writeNotes, '<notes>']],
+    'notes with the request': [{ notes: 'NEW-NOTES' }, [t.notes('NEW-NOTES'), t.keepNotes(), t.noteStep.check], [t.writeNotes, 'stand in the context under']],
     'notes from before the last steps': [{ notes: 'NEW-NOTES', asOf: '12-28 22:50' }, [t.keepNotes(undefined, '12-28 22:50')], [t.keepNotes()]],
-    'both': [{ notes: 'NEW-NOTES', earlier }, [t.notes('NEW-NOTES'), t.keepNotes(earlier), t.noteStep.check], [t.renewNotes(earlier.time, earlier.seq)]],
-    'notes edited by the user': [{ notes: 'NEW-NOTES', fixed: true }, [t.fixedNotes(), t.noteStep.add], [t.keepNotes(), 'at the beginning of seq']],
+    'both': [{ notes: 'NEW-NOTES', earlier }, [t.notes('NEW-NOTES'), t.keepNotes(earlier), t.noteStep.check], [t.renewNotes(earlier)]],
+    'notes edited by the user': [{ notes: 'NEW-NOTES', fixed: true }, [t.fixedNotes(), t.noteStep.add], [t.keepNotes(), 'stand in the context under']],
     'edited, with older ones': [{ notes: 'NEW-NOTES', earlier, fixed: true }, [t.fixedNotes(earlier), t.noteStep.add], [t.keepNotes(earlier)]],
     'checkpoints': [{ points: '#1 POINT' }, [t.points('#1 POINT')], []],
     'a long-term memory': [{ memory: true }, [t.memory], []],
@@ -125,9 +125,9 @@ test('the instruction says what is the case, and nothing that is not', () => {
 test('a text with a choice in it says what the choice is about', () => {
   // The other tests compare with the texts themselves, so what sets the variants apart is checked here.
   const says = (text, wanted, other) => { assert.match(text, wanted); assert.doesNotMatch(other, wanted) }
-  says(t.keepNotes(earlier), /\(12-28 21:15, at the beginning of seq 40\).*would be gone/, t.keepNotes())
+  says(t.keepNotes(earlier), /in the context under \[Notes \| 12-28 21:15\]\..*would be gone/, t.keepNotes())
   says(t.keepNotes(undefined, '12-28 22:50'), /at 12-28 22:50, so they don't know what has happened since/, t.keepNotes())
-  says(t.fixedNotes(earlier), /\(12-28 21:15, at the beginning of seq 40\).*would be gone/, t.fixedNotes())
+  says(t.fixedNotes(earlier), /in the context under \[Notes \| 12-28 21:15\]\..*would be gone/, t.fixedNotes())
   says(t.keep(true), /summaries from earlier curations/, t.keep(false))
   says(t.keep(true), /^- \*\*What you've come back to\*\*.* originals are still in the log/m, t.keep(false))
   says(t.keep(false, true), /image/, t.keep(false))

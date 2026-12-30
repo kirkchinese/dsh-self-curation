@@ -1192,7 +1192,7 @@ export class SelfCurationEngine {
     record.after ??= record.before
     const saved = await save()
     if (saved && scene && indexes === this.interviews.indexes && !this.storage.gone.has(sessionId) && !['cancelled', 'interrupted', 'nothing-curatable'].includes(outcome)) {
-      this.interviews.keep(record, scene, ['done', 'gave-up'].includes(outcome))
+      this.interviews.keep(record, scene)
     }
     const summary = summarizeRecord(record)
     this.ctx.logger.info(
