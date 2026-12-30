@@ -221,13 +221,13 @@ test('protected messages are listed where they are, including a system message i
   const { seq } = h.events('system/message').at(-1)
   h.addTurn(10)
   h.addTurn(11)
-  const [question] = h.session.surface.nodes.slice(-2)
+  const [question, answer] = h.session.surface.nodes.slice(-2)
   await h.curate()
   const [{ text }] = (await h.lastRecord()).rounds[0].transcript
   const rows = text.slice(text.indexOf('## What is in the context')).split('\n').filter(row => /^(?:S\d|—)/.test(row))
-  assert.deepEqual(rows.map(row => row.split(' ')[0]), ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', '—', 'S9', '—', 'S10'])
+  assert.deepEqual(rows.map(row => row.split(' ')[0]), ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', '—', 'S9', '—'])
   assert.match(rows[8], new RegExp(`^—    seq ${seq} .* · system prompt \\[protected\\]$`))
-  assert.match(rows[10], new RegExp(`^—    seq ${question} .* · user: "问题 11.* \\[protected\\]$`))
+  assert.match(rows[10], new RegExp(`^—    seq ${question}–${answer} .* · user: "问题 11.* · assistant: "回答 11.* \\[protected\\]$`))
 }, { idle: true, curation: { segmentTokens: 24000 } }))
 
 test('tool dispatch advertises only current timings; rc.4 inputs do not schedule an unintended action', on(async h => {

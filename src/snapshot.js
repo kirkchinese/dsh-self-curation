@@ -61,7 +61,7 @@ function standingContext(message) {
  * @param {any} session - the agent-owned Session.
  * @param {import('./price.js').Size} size - the size of its context at round start.
  * @param {{ protectTailTokens: number, segmentTokens: number }} config - resolved curation config.
- * @param {{ window: number }} options - context window.
+ * @param {{ window: number }} options - the context window, or the smaller one when another model goes on with the conversation.
  * @returns {Snapshot} the snapshot.
  */
 export function buildSnapshot(session, size, config, options) {
@@ -100,14 +100,17 @@ export function buildSnapshot(session, size, config, options) {
   // huge tool result even when it is the newest thing in the context.
   const bigNodeTokens = Math.max(config.protectTailTokens, Math.round(options.window * 0.05))
   const protectedFromIdx = protectedTailStart(session, nodes, firstIdx, config.protectTailTokens, bigNodeTokens)
-  const newest = nodes.findLast(node => node.kind === 'user')
-  const lastAnswer = nodes.findLast(node => node.kind === 'assistant')
-  const unread = openStart !== undefined && lastAnswer?.seq > openStart && toolCallsOf(lastAnswer.message.content).length
-    ? nodes.slice(lastAnswer.index).filter(node => node === lastAnswer || node.kind === 'tool') : []
+  // The latest exchange: what the person said, and the last answer, because the next message may be just "yes". An answer
+  // the person stopped halfway doesn't stand in for the one before it.
+  const answer = whole => nodes.findLast(({ kind, event, message }) => kind === 'assistant' && !(whole && event.data.interrupted) &&
+    !toolCallsOf(message.content).length && blocksText(message.content).trim())
+  const exchange = [nodes.findLast(node => node.kind === 'user'), answer(false), answer(true)].filter(node => node?.tokens < bigNodeTokens)
+  const latest = nodes.findLast(node => node.kind === 'assistant')
+  const unread = openStart !== undefined && latest?.seq > openStart && toolCallsOf(latest.message.content).length
+    ? nodes.slice(latest.index).filter(node => node === latest || node.kind === 'tool') : []
   const protectCalls = !unread.some(node => node.tokens >= bigNodeTokens)
   for (const node of nodes) {
-    node.locked = node.kind === 'system' || node.index >= protectedFromIdx ||
-      (node === newest && node.tokens < bigNodeTokens) || (protectCalls && unread.includes(node))
+    node.locked = node.kind === 'system' || node.index >= protectedFromIdx || exchange.includes(node) || (protectCalls && unread.includes(node))
   }
 
   // Segments over the curatable span: a new segment starts at a balanced edge
@@ -480,7 +483,7 @@ export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
 /**
  * Full model-visible text of one node, for the `read` operation and the archive.
  * @param {any} node - a snapshot node, or any `{ seq, kind, message, toolName }`.
- * @returns {string} the text, with tool calls and their arguments in place, and which tools came or went.
+ * @returns {string} the text, with tool calls and their arguments in place, and which tools came or went. Line ends of Windows programs are \n here, so that a passage of several lines is found.
  */
 export function nodeText(node) {
   return (node.message?.content ?? [])
@@ -497,6 +500,7 @@ export function nodeText(node) {
     })
     .filter(part => part.length > 0)
     .join('\n')
+    .replaceAll('\r\n', '\n')
 }
 
 /**

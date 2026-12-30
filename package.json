@@ -1,6 +1,6 @@
 {
   "name": "@kirkchinese/dsh-self-curation",
-  "version": "1.0.0-rc.10",
+  "version": "1.0.0-rc.11",
   "description": "Context self-curation for DeepSeek Harness: the model you are talking to decides when to tidy its context, what to keep word for word and what to summarize. Checkpoints, on-demand originals and a restore panel, so long tasks hold together.",
   "keywords": [
     "deepseek-harness",
@@ -54,7 +54,8 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "link-dsh": "sh scripts/link-dsh.sh"
+    "test:real": "node test/real-dsh.mjs",
+    "link-dsh": "node scripts/link-dsh.mjs"
   },
   "dsh": {
     "bundle": {

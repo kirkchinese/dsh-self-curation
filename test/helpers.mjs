@@ -3,6 +3,8 @@
  * and a scripted model speaking the room's text protocol. No provider calls.
  */
 
+import assert from 'node:assert/strict'
+import { stat } from 'node:fs/promises'
 import { compactCheckpointSource } from '@deepseek-ai/dsh-compaction'
 
 export const FILLER = 2000
@@ -135,6 +137,11 @@ export const DEFAULT_CONFIG = {
   maxOutputTokens: 32000,
   maxRestarts: 3,
   testRoomTokens: 0,
+}
+
+/** Only the owner can read it. Windows has no such bits; there it is the user's own folder that keeps others out. */
+export async function assertPrivate(path, mode) {
+  if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, mode)
 }
 
 /** Stands for a part that varies in a text given to {@link like}: a time, a size, a name. */

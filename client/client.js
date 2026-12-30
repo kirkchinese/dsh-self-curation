@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
 
     const PACKAGE = '@kirkchinese/dsh-self-curation'
     /** Replacing the package brings a new page at once, but DSH keeps the other half until it restarts. */
-    const VERSION = '1.0.0-rc.10'
+    const VERSION = '1.0.0-rc.11'
     const ROW_ID = 'self-curation-engine'
     const TAB_ID = PACKAGE
     const TAB_KIND = 'self-curation'
@@ -226,7 +226,7 @@ window.__ModuleLoader__.load({
         reread: n => `如果缓存还在、模型和线路没变，下次请求要重新读约 ${n} token。`, noReread: '如果缓存还在、模型和线路没变，下次请求不用重读。',
         hold: '还原后会超过整理线，自动整理会等上下文再增长一些。',
         compact: '还原后会超过 DSH 的压缩线。下次发消息时，DSH 会立即概括上下文。',
-        reason: { unloaded: '请先打开这个对话，发一条消息后再试。', busy: '对话正在进行，等它结束后再试。', superseded: '这段内容后来又被整理过。', missing: '找不到对应的对话记录，无法还原。', done: '已还原，无需再操作。' },
+        reason: { unloaded: '请先打开这个对话，发一条消息后再试。', busy: '对话正在进行，结束后就能还原。', superseded: '这段内容后来又被整理过。', missing: '找不到对应的对话记录，无法还原。', done: '已还原，无需再操作。' },
         storage: '所有对话的存档', unlimited: '不限', full: '存档已满。整理会继续，新原文只留在对话记录里。请提高上限或清空存档。',
         nothingLeft: '只剩整理记录，已经没有原文副本。',
         clear: '清空存档', clearTitle: '清空所有对话的存档？',
@@ -271,7 +271,7 @@ window.__ModuleLoader__.load({
           archiveLimitMB: ['存档空间上限', '所有对话共用，0 表示不限。'], model: ['整理用的模型', '默认沿用对话的模型和缓存。'],
           thresholdTokens: ['固定整理线', '设为 0 时由百分比和预留上限决定。'], subagents: ['自动整理子智能体对话', '跟随父对话：父对话自动整理时才整理。'], archive: ['存档原文', '关闭后，新原文只保留在对话记录里。'],
           debug: ['调试模式', '留着最近 5 次整理时的上下文，可以回头问那个模型：哪里难懂，什么没做成。有人问才发请求；重启 DSH 后清掉。'],
-          protectTailTokens: ['另外保留最近多少内容', '最新的提问和还没读过的工具结果默认保留，单条特别长的消息除外。'],
+          protectTailTokens: ['另外保留最近多少内容', '最新的提问、最后的答复和还没读过的工具结果默认保留，单条特别长的消息除外。'],
           segmentTokens: ['长对话分段大小', '把过长的一轮对话分成小段，便于单独整理。'], minRoomRatio: ['空间不足时折叠长消息', '剩余空间低于窗口的这个比例，而且不到预留的三分之一时，模型先看首尾，按需读全文。'],
           maxRounds: ['最多整理几轮', '一轮没整理完，先保留已做的改动再继续。'], maxSteps: ['每轮最多请求模型几次'],
           maxRestarts: ['每轮最多腾出几次空间', '空间用完时清除整理过程，保留已做的改动。'], maxOutputTokens: ['每次请求的输出上限'],
@@ -323,7 +323,7 @@ window.__ModuleLoader__.load({
         noReread: 'If the cache is still available and the model and provider stay the same, nothing needs to be reread.',
         hold: 'This exceeds the curation threshold. Automatic curation will wait for more messages.',
         compact: 'This exceeds the DSH compaction threshold. DSH will summarize the context on your next message.',
-        reason: { unloaded: 'Open this conversation and send a message first.', busy: 'Wait for this conversation to finish running.', superseded: 'This passage has been curated again.', missing: 'The original conversation record is unavailable.', done: 'Already restored.' },
+        reason: { unloaded: 'Open this conversation and send a message first.', busy: 'This conversation is still running. You can restore once it has finished.', superseded: 'This passage has been curated again.', missing: 'The original conversation record is unavailable.', done: 'Already restored.' },
         storage: 'Archives · All conversations', unlimited: 'Unlimited', full: 'Archives are full. Curation continues, but new originals stay only in the conversation log. Increase the limit or clear archives.',
         nothingLeft: 'Only curation records are left, no copies of the originals.',
         clear: 'Clear archives', clearTitle: 'Clear archives for all conversations?',
@@ -368,7 +368,7 @@ window.__ModuleLoader__.load({
           archiveLimitMB: ['Archive limit', 'Shared across conversations. Set to 0 for no limit.'], model: ['Curation model', 'Use the same model by default to reuse cached context.'],
           thresholdTokens: ['Fixed trigger', 'Set to 0 to go by the percentage and the space limit.'], subagents: ['Auto-curate subagent conversations', 'Only when the conversation that started them is curated automatically.'], archive: ['Archive originals', 'When off, new originals stay only in the conversation log.'],
           debug: ['Debug mode', 'Keeps what the model had in front of it during the last five curations, so that you can ask it how they went: what was hard to follow, what it couldn’t do. Nothing is sent unless somebody asks. Gone when DSH restarts.'],
-          protectTailTokens: ['Extra recent content to keep', 'The latest question and unread tool results are kept by default, except for unusually large messages.'],
+          protectTailTokens: ['Extra recent content to keep', 'The latest question, the last answer and unread tool results are kept by default, except for unusually large messages.'],
           segmentTokens: ['Passage size', 'Split long turns into passages the model can curate individually.'], minRoomRatio: ['Fold long messages', 'When less than this share of the window is free, and less than a third of the space kept for curation, show the ends first. The model can read more on demand.'],
           maxRounds: ['Maximum rounds', 'Keep changes between rounds of an unfinished curation.'], maxSteps: ['Model calls per round'],
           maxRestarts: ['Maximum resets per round', 'If space runs out, discard working notes but keep changes.'], maxOutputTokens: ['Output limit per call'],
@@ -519,7 +519,17 @@ window.__ModuleLoader__.load({
     function RestoreDialog({ app, t, summary, mark, onClose, onRestored }) {
       const { sessionId, id } = summary
       const params = { sessionId, id, mark }
-      const { value: preview, error } = useRequest(app.api, { action: 'restore-preview', ...params })
+      const [attempt, setAttempt] = useState(0)
+      const { value, error } = useRequest(app.api, { action: 'restore-preview', ...params }, attempt)
+      const last = useRef()
+      if (value) last.current = value
+      const preview = last.current
+      // A conversation comes to rest by itself. Look again, so that nobody has to close this and come back.
+      useEffect(() => {
+        if (value?.reason !== 'busy') return
+        const timer = setTimeout(() => setAttempt(attempt + 1), 1000)
+        return () => clearTimeout(timer)
+      }, [value])
       const restore = async () => {
         const result = await app.api.request({ action: 'restore', ...params })
         if (!result.sessionId) throw new Error(t.reason[result.reason] ?? t.reason.missing)

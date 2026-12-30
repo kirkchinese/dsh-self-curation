@@ -2,7 +2,7 @@
  * A minimal real host: DSH's own session store, persistence, projections and
  * token meter, in process, on a temporary directory. Only the model and the
  * agent loop are doubles. The DSH that `node_modules` links to is the one under
- * test, so the same tests cover every supported version (scripts/test-on.sh).
+ * test, so the same tests cover every supported version (scripts/test-on.mjs).
  */
 
 import { mkdtemp, rm } from 'node:fs/promises'

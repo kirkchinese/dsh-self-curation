@@ -36,10 +36,13 @@ export function shortPaths(paths, limit = 6) {
   return [...new Set(names)].slice(0, limit)
 }
 
+/** DSH gives the model PowerShell on Windows. */
+const SHELLS = ['bash', 'pwsh']
+
 /** Only the first few descriptions cost space; every call still contributes to the counts. */
 export function addCall(row, call) {
   row.counts.set(call.name, (row.counts.get(call.name) ?? 0) + 1)
-  if (row.descriptions.length >= 3 || !['bash', 'terminal_send', 'run_code', 'code_run'].includes(call.name)) return
+  if (row.descriptions.length >= 3 || ![...SHELLS, 'terminal_send', 'run_code', 'code_run'].includes(call.name)) return
   const text = argumentsOf(call.arguments)?.description
   if (typeof text === 'string' && text.trim()) row.descriptions.push(oneLine(text, 100))
 }
@@ -69,13 +72,13 @@ export function appendOutline(rows, seq, message) {
 
 /** Require an actual test invocation, even if the shell also ran other commands. */
 export function checkOf(call) {
-  if (call.name !== 'bash') return
+  if (!SHELLS.includes(call.name)) return
   const args = argumentsOf(call.arguments)
   const command = args?.command?.trim?.()
   if (!command || args.run_in_background) return
   for (const part of command.split(/[|;&\n()]/)) {
     const run = part.trim().replace(/^(?:(?:env|\w+=\S+)\s+)+/, '')
-    if (/^(?:\S*\/)?(?:node\s+(?:\S+\s+)*?--test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|(?:go|cargo|make)\s+test|(?:python3?\s+-m\s+)?pytest|(?:npx\s+)?(?:vitest|jest))(?=\s|:|$)/.test(run)) return oneLine(run, 90)
+    if (/^(?:\S*[\\/])?(?:node\s+(?:\S+\s+)*?--test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|(?:go|cargo|make)\s+test|(?:py(?:thon3?)?\s+-m\s+)?pytest|(?:npx\s+)?(?:vitest|jest))(?=\s|:|$)/.test(run)) return oneLine(run, 90)
   }
 }
 

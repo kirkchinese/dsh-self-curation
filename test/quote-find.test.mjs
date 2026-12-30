@@ -57,6 +57,17 @@ test('quotes.find across a newline includes both source lines, not just the matc
   assert.equal(text.split('\n').slice(2, -1).join('\n'), lines.slice(0, 2).join('\n'))
 }))
 
+test('a passage of several lines from a Windows program is found, and quoted without its line ends', async t => {
+  const h = await makeHost({ idle: true, turns: 1, curation: { protectTailTokens: 0, segmentTokens: 24000 } })
+  t.after(() => h.dispose())
+  const { session, engine } = h
+  h.addTurn(2, { result: `Name  Size\r\n----  ----\r\nrun.ps1  412\r\n${'x'.repeat(4000)}\r\n` })
+  h.addTurn(3)
+  const plan = new CurationPlan({ session, snapshot: buildSnapshot(session, engine.sizeUp(session, session.requestHeader()), engine.curation, { window: 1000000 }), policy: {} })
+  plan.mark([{ action: 'summarize', segment: 'S2', text: 'one script', quotes: [{ find: '----  ----\nrun.ps1' }] }])
+  assert.match(plan.marks[0].text, /lines 2-3\]\n```\n----  ----\nrun\.ps1  412\n```$/)
+})
+
 test('several quotes of one message become one block without a repeated line, and the preview shows them', on((quote, seq) => {
   const { report, text, preview } = quote([{ find: 'Backoff' }, { lines: '1-2' }, { find: 'Retry limit' }])
   assert.equal(text, block('user', seq, '1-2, 7', lines[0], lines[1], '…', lines[6]))

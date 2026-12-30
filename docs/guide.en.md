@@ -8,13 +8,13 @@ The model you are talking to tidies its own context: what matters stays word for
 
 ## Install and upgrade
 
-Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1). In Plugins → Add plugin, paste `https://github.com/kirkchinese/dsh-self-curation`, or run:
+Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1), on Linux, macOS or Windows. In Plugins → Add plugin, paste `https://github.com/kirkchinese/dsh-self-curation`, or run:
 
 ```sh
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.10`.
+If DSH says that pnpm is missing, run `npm install -g pnpm` first: DSH installs plugins with it. To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.11`.
 
 The first installation needs no restart. Refresh the page, and Curate appears next to the message box.
 
@@ -96,7 +96,7 @@ If you want to know what the model thinks of a curation, ask it. Turn on “Debu
 - Another AI can ask as well, and gets the answer from one command:
 
 ```sh
-cd "${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@kirkchinese/dsh-self-curation"
+cd "$HOME/.dsh/profiles/web/node_modules/@kirkchinese/dsh-self-curation"    # with a DSH_HOME of your own, that directory instead of $HOME/.dsh
 node scripts/debug.mjs list                    # recent curations; those marked open can be asked
 node scripts/debug.mjs show latest             # what it thought, sent and got in each step, in short, and what that cost
 node scripts/debug.mjs show latest --step 3    # step 3 in full
@@ -108,7 +108,7 @@ node scripts/debug.mjs ask latest "question"   # your own question
 
 ## How it works
 
-1. The task pauses. The model sees its current context, an index of it and the message about to be added, and rearranges what the last curation kept together with what has come since, based on what your work needs now. If space is tight, very long messages show only their beginning and end, and the model can read the rest. The system prompt, your latest question and tool results it has not read yet are left alone, except for single huge messages.
+1. The task pauses. The model sees its current context, an index of it and the message about to be added, and rearranges what the last curation kept together with what has come since, based on what your work needs now. If space is tight, very long messages show only their beginning and end, and the model can read the rest. The system prompt, your latest question, its last answer and tool results it has not read yet are left alone, except for single huge messages.
 2. If it will need something the context no longer spells out, it can look up the original first. Then it writes notes and marks what to summarize and what to omit; summaries can quote exact words. A conversation has one set of notes: they stay until the model writes them again, and then the new ones replace them. Unmarked messages stay as they are. No other tools run during a curation. With a long-term memory plugin, the notes end with what belongs there and has not been written yet, for the model to write after the curation, by the rules of that plugin.
 3. A plan with no marks, a failed command in the same reply, or a larger context than before needs a second confirmation. An increase that would trigger DSH's compaction at once, or exceed the window, is refused.
 4. If a round ends early, the marks made so far are applied and it goes on, except for an increase that was not confirmed. After two rounds without progress it returns to the chat, with DSH's own compaction as a fallback.
@@ -184,7 +184,8 @@ Take these numbers with care:
 ## Development
 
 ```sh
-sh scripts/link-dsh.sh           # link the DSH installed on this machine
-node --test test/*.test.mjs      # DSH's real session store, a scripted model, no network
-sh scripts/test-on.sh <DSH dir>  # the same on another DSH version
+node scripts/link-dsh.mjs           # link the DSH installed on this machine
+node --test test/*.test.mjs         # DSH's real session store, a scripted model, no network
+node test/real-dsh.mjs              # install into a temporary DSH and curate once with a scripted model
+node scripts/test-on.mjs <DSH dir>  # the second one on another DSH version
 ```

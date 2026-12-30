@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import { archivedMessages, ArchiveStore, renderOriginal } from '../src/archive.js'
+import { assertPrivate } from './helpers.mjs'
 
 const setup = async t => {
   const dir = await mkdtemp(join(tmpdir(), 'wpe-archive-'))
@@ -31,15 +32,15 @@ test('originals point to real immutable image and file objects, including extens
   const text = await readFile(path, 'utf8')
   const imagePath = attachments.imageHostPath(image)
   const filePath = attachments.fileHostPath(file)
-  assert.ok(imagePath.startsWith(dir + '/'))
-  assert.match(imagePath, /objects\/\w{2}\/[a-f0-9]{64}$/)
+  assert.ok(imagePath.startsWith(dir + sep))
+  assert.match(imagePath, /objects[\\/]\w{2}[\\/][a-f0-9]{64}$/)
   assert.ok(text.includes(`read_image: ${imagePath}`))
   assert.ok(text.indexOf(imagePath) < text.indexOf('between') && text.indexOf(filePath) > text.indexOf('between'))
   assert.deepEqual(await readFile(imagePath), Buffer.from((await attachments.readImage(image)).data))
   assert.equal(await readFile(filePath, 'utf8'), 'test')
   assert.equal(bytes, Buffer.byteLength(text))
-  assert.equal((await stat(path)).mode & 0o777, 0o600)
-  assert.equal((await stat(store.sessionDir('s'))).mode & 0o777, 0o700)
+  await assertPrivate(path, 0o600)
+  await assertPrivate(store.sessionDir('s'), 0o700)
   await store.discard(path)
   assert.deepEqual(await readdir(store.sessionDir('s')), [])
   assert.equal(await readFile(filePath, 'utf8'), 'test')
@@ -69,7 +70,7 @@ test('save, discard and read do not follow a symlink out of a session directory'
   await store.save({ ...input, admit: async () => false })
   const outside = join(dir, 'outside.md')
   await writeFile(outside, 'safe')
-  await symlink(dir, store.sessionDir('other'))
+  await symlink(dir, store.sessionDir('other'), 'junction')
   const path = join(store.sessionDir('other'), 'outside.md')
   await assert.rejects(store.read(path), /not an archive/)
   await store.discard(path)

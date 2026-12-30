@@ -210,7 +210,7 @@ Write in the language of the conversation, even though this text and its example
   recallable: `- The originals of what you mark stay in the session log, and recall_context reads them afterwards. So a cut that turns out wrong can be repaired, as long as something in the context tells you that there's more to find.`,
   archived: `- The originals of what you mark are saved as files. The text that takes their place says where, and read or grep opens them afterwards. So a cut that turns out wrong can be repaired, as long as something in the context tells you that there's more to find.`,
   unarchived: `- Nothing is archived this time. The originals of what you mark stay in the session log, where the user can restore them, but you won't be able to read them yourself. When in doubt, keep it.`,
-  protected: `- Some messages are labelled [protected] below: the user's latest message, tool results you haven't dealt with yet, system messages. They stay as they are, and a range can't contain them, so mark what comes before and after separately.`,
+  protected: `- Some messages are labelled [protected] below: system messages and, unless they are very long, the user's latest message, the last answer to the user and tool results you haven't dealt with yet. They stay as they are, and a range can't contain them, so mark what comes before and after separately.`,
   workspace: exit => `- The line at the top comes back with every result. workspace_left is how much your replies and their results can still take up; when it runs out, ${ranOut(exit)}. context is the size before the curation, and the size after it with the marks made so far.`,
 
   commands: '## Commands',
@@ -551,7 +551,7 @@ export const RECALL = {
   longQuery: n => `The text to find is longer than ${n} characters. Try a shorter one.`,
   noRemoved: (n, places) => `Nothing that was taken out matches.${n ? ` In the present context ${some(n, 'line')} ${n === 1 ? 'does' : 'do'}${places ? `: ${places}` : ''}.` : ''}`,
   inSight: (n, places) => `${n} more ${n === 1 ? 'line matches' : 'lines match'} in the present context: ${places}.`,
-  place: (seq, lines) => `seq ${seq} ${/^\d+$/.test(lines) ? 'line' : 'lines'} ${lines}`,
+  place: (seq, lines, all) => `seq ${seq} ${/^\d+$/.test(lines) ? 'line' : 'lines'} ${lines}${all ? `, … (${all} in all)` : ''}`,
 }
 
 export const ARCHIVE = {

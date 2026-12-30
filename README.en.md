@@ -82,7 +82,7 @@ Or from a terminal:
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-Refresh the page, and Curate appears next to the message box. DSH does not need a restart. Requires DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1).
+Refresh the page, and Curate appears next to the message box. DSH does not need a restart. Requires DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1), on Linux, macOS or Windows. If DSH says that pnpm is missing, run `npm install -g pnpm` first: DSH installs plugins with it.
 
 ## Three steps
 

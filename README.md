@@ -82,7 +82,7 @@ https://github.com/kirkchinese/dsh-self-curation
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-刷新网页，输入框旁会出现「整理」，不用重启 DSH。需要 DSH 0.3（0.3.0-rc.4 起）或 0.4（0.4.0-rc.1 起）。
+刷新网页，输入框旁会出现「整理」，不用重启 DSH。需要 DSH 0.3（0.3.0-rc.4 起）或 0.4（0.4.0-rc.1 起），Linux、macOS、Windows 都行。提示找不到 pnpm 时，先运行 `npm install -g pnpm`：DSH 靠它装插件。
 
 ## 三步上手
 

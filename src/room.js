@@ -192,7 +192,7 @@ function execute(plan, view, command, max, learn, failed, step, number) {
         parts.push(range === null ? m.notInContext(seqRange(command.from_seq, toSeq)) : show(range.startIdx, range.endIdx))
       }
       if (parts.length === 0) throw new Error(m.viewRange)
-      return page('', parts.join('\n\n').split('\n'), command.lines, false, Math.min(PAGE_BYTES, max - 50), failed).replace(/^\n/, '')
+      return page('', parts.join('\n\n').split('\n'), command.lines, false, size(PAGE_BYTES), failed).replace(/^\n/, '')
     }
     case 'read': {
       if (!Number.isInteger(command.seq)) throw new Error(m.readSeq)

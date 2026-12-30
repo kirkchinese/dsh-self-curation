@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { writePrivate } from '../src/archive.js'
+import { writePrivate } from '../src/files.js'
 import { stamp } from '../src/history.js'
 import { Interviews } from '../src/interview.js'
 import { LOCAL } from '../src/local.js'
 import { DEBUG } from '../src/prompts.js'
 import { requestSchema } from '../src/remote.js'
-import { cmd, lastText } from './helpers.mjs'
+import { assertPrivate, cmd, lastText } from './helpers.mjs'
 import { makeHost } from './host.mjs'
 
 const sessionId = 'session-real'
@@ -57,7 +57,7 @@ test('debug is off by default and live changes start and stop the mailbox', asyn
   }
   await configure(true)
   assert.deepEqual(await json(file('ready')), { pid: process.pid, open: [] })
-  assert.equal((await stat(box.dir)).mode & 0o777, 0o700)
+  await assertPrivate(box.dir, 0o700)
   await h.curate()
   const { id } = await h.lastRecord()
   assert.equal(box.scenes.size, 1)
@@ -247,7 +247,7 @@ test('mailbox claims complete questions, reports bad files and removes stale rep
   assert.equal(existsSync(file('ask-one')), false)
   assert.ok((await json(file('answer-bad'))).error)
   assert.equal((await json(file('answer-gone'))).error, LOCAL.en.expired)
-  assert.equal((await stat(file('answer-one'))).mode & 0o777, 0o600)
+  await assertPrivate(file('answer-one'), 0o600)
   assert.equal((await json(file('answer-one'))).answer, 'script')
   assert.equal((await h.lastRecord()).interview.at(-1).by, 'script')
   await h.engine.handleRequest({ action: 'storage-clear' })

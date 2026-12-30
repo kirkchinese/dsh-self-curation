@@ -744,7 +744,7 @@ export class SelfCurationEngine {
    * @throws {Error} at once when the agent is not idle.
    */
   maintain(agent, task) {
-    const work = agent.runMaintenance(task)
+    const work = this.finishing(agent.runMaintenance(task))
     const next = () => {
       if (this.waiting.delete(String(agent.session.id)) && !this.lifetime.signal.aborted) void this.onIdle(agent)
     }
@@ -1087,7 +1087,7 @@ export class SelfCurationEngine {
         signal.throwIfAborted()
         const current = size.totalTokens + incomingTokens + returning
         const applied = record.rounds.reduce((total, { applied: marks }) => total + marks.length, 0)
-        const snapshot = buildSnapshot(session, size, curation, { window: roomWindow })
+        const snapshot = buildSnapshot(session, size, curation, { window: Math.min(roomWindow, policy.window) })
         if (round === 1 && !manual && snapshot.curatableTokens < current * MIN_GAIN) {
           // Recent messages, the system prompt and the tools are nearly all there is.
           outcome = 'nothing-curatable'

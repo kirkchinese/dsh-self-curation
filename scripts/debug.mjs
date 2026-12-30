@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /** Read ordinary records offline. Only ask needs a running host and writes to its mailbox. */
 import { randomUUID } from 'node:crypto'
-import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import { writePrivate } from '../src/files.js'
 
 const help = `node debug.mjs list                         Last 20 curations; open means you can ask.
 node debug.mjs show <id|latest>             Steps, marks and interviews.
@@ -128,10 +129,8 @@ async function ask(dir, id, question, wait) {
   const uuid = randomUUID()
   const input = join(dir, `ask-${uuid}.json`)
   const output = join(dir, `answer-${uuid}.json`)
-  const temp = `${input}.tmp`
   try {
-    await writeFile(temp, JSON.stringify({ id, question }), { mode: 0o600, flag: 'wx' })
-    await rename(temp, input)
+    await writePrivate(input, JSON.stringify({ id, question }))
     const until = Date.now() + wait * 1000
     while (Date.now() < until) {
       const result = await optional(output)
@@ -144,7 +143,7 @@ async function ask(dir, id, question, wait) {
     }
     throw new Error('Timed out. Check show for a late answer before asking again with --wait.')
   } finally {
-    await Promise.all([temp, input].map(path => rm(path, { force: true })))
+    await rm(input, { force: true })
   }
 }
 

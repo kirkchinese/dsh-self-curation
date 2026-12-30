@@ -8,9 +8,10 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 import { isCompactCheckpointSource } from '@deepseek-ai/dsh-compaction'
+import { writePrivate } from './files.js'
 import { nodeText } from './snapshot.js'
 import { ARCHIVE, LABELS } from './prompts.js'
 
@@ -110,18 +111,6 @@ export function archivedMessages(text, name) {
   }
   if (messages.length > 0) messages.at(-1).text = text.slice(end).trimEnd()
   return messages
-}
-
-/** Publish a complete file or leave the previous version alone, even on ENOSPC. */
-export async function writePrivate(path, text) {
-  const temp = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
-  try {
-    await writeFile(temp, text, { flag: 'wx', mode: 0o600 })
-    await rename(temp, path)
-  } catch (error) {
-    await rm(temp, { force: true })
-    throw error
-  }
 }
 
 /** Writes archive files under one private directory. */

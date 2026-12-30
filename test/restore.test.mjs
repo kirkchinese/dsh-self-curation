@@ -1,5 +1,7 @@
 /** Restoring is a log operation: test replay and the next request, not just the record. */
 import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import test from 'node:test'
 import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -493,5 +495,31 @@ test('restoring a visible mark after random edits changes only that passage and 
     validate(reopened.session)
     await reopened.dispose()
     reopened.closed = true
+  }
+})
+
+test('unloading waits until a restore has been written down, so that nothing is written after it', async t => {
+  const h = await host(t)
+  await curate(h, 'slow', [[h.session.surface.nodes.slice(1, 3)]])
+  const { rename } = fs
+  const held = Promise.withResolvers()
+  let written = false
+  fs.rename = async (from, to) => {
+    if (!to.endsWith('-slow.json')) return rename(from, to)
+    held.resolve()
+    await new Promise(resolve => setTimeout(resolve, 200))
+    await rename(from, to)
+    written = true
+  }
+  syncBuiltinESMExports()
+  try {
+    const restoring = request(h, 'slow', 0)
+    await held.promise
+    await h.plugin.dispose()
+    assert.ok(written)
+    assert.equal((await restoring).sessionId, h.session.id)
+  } finally {
+    fs.rename = rename
+    syncBuiltinESMExports()
   }
 })

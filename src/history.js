@@ -332,6 +332,9 @@ export function spokenText(message) {
   return out
 }
 
+/** Messages in the present context that are pointed at, and lines of each. */
+const PLACES = 20
+
 /** A long line, cut around the match. */
 function around(row, column) {
   if (row.length <= FOUND_CHARS) return row
@@ -384,8 +387,8 @@ export function findText(session, query, visible, scope = {}, limit = PAGE_BYTES
   // Where else it stands must not take the space of the lines themselves.
   const places = []
   let forPlaces = space / 4
-  for (const [seq, found] of [...inSight].sort(([a], [b]) => b - a).slice(0, 20)) {
-    const place = t.place(seq, spans([...found.keys()].slice(0, 20), separator))
+  for (const [seq, found] of [...inSight].sort(([a], [b]) => b - a).slice(0, PLACES)) {
+    const place = t.place(seq, spans([...found.keys()].slice(0, PLACES), separator), found.size > PLACES && found.size)
     if ((forPlaces -= bytes(place) + 3) < 0 && places.length) break
     places.unshift(place)
   }

@@ -141,6 +141,11 @@ export function compose(session, snapshot, members, action) {
   return { text: safeBody(parts.join('\n')), quotes, facts, rewritten: prior.length > 0, originalTokens, warnings, time }
 }
 
+/** What a note refers to. Each alternative begins where a word does, so that a long word is gone through only once. */
+const REFERENCES = /`([^`\n]{1,160})`|(?<![\w.~@-])(?:(?:[\w.~@-]*\/)+[\w.@-]+|(?:[A-Za-z]:|[\w.~@-]+)(?:\\[\w.@-]+)+)|(?:#|(?<![A-Za-z])[A-Za-z]+[-_])\d+\b|\b\d{3,}\b/g
+/** The arguments of a tool call are JSON, where a path of Windows has every backslash twice. */
+const plain = text => text.replaceAll('\\\\', '\\')
+
 /** Paths, issue ids, numbers and quoted identifiers are hints, never a condition on done. */
 export function checkNotes(plan) {
   const { session, snapshot, marks } = plan
@@ -148,7 +153,7 @@ export function checkNotes(plan) {
   // The notes themselves are part of the result. What can get lost is what they were to carry over.
   for (const note of [plan.newNotes && plan.priorNotes?.text, ...(plan.checkpoints ?? []).map(p => p.notes)]) {
     if (!note) continue
-    for (const match of note.matchAll(/`([^`\n]{1,160})`|(?:[\w.~@-]*\/)+[\w.@-]+|(?:#|[A-Za-z]+[-_])\d+\b|\b\d{3,}\b/g)) {
+    for (const match of note.matchAll(REFERENCES)) {
       keys.add(match[1] ?? match[0])
       if (keys.size >= 200) break
     }
@@ -158,14 +163,14 @@ export function checkNotes(plan) {
   for (const mark of marks) for (let i = mark.startIdx; i <= mark.endIdx; i++) removed.add(i)
   // The message that carries the earlier notes loses them to the new ones.
   const left = ({ seq, message }) => (plan.newNotes && plan.carried.has(seq) ? withoutNotes(originalText(message)) : originalText(message))
-  const kept = [plan.notes, ...marks.map(m => `${m.text}\n${m.facts}`), ...snapshot.nodes.filter(n => !removed.has(n.index) && n.message).map(left)].join('\n')
-  const missing = [...keys].filter(key => !kept.includes(key)).slice(0, 20)
+  const kept = [plan.notes, ...marks.map(m => `${m.text}\n${m.facts}`), ...snapshot.nodes.filter(n => !removed.has(n.index) && n.message).map(left)].map(text => plain(text ?? '')).join('\n')
+  const missing = [...keys].filter(key => !kept.includes(plain(key))).slice(0, 20)
   if (!missing.length) return PLAN.complete
   const found = new Map()
   for (const seq of activity(session).messages) {
     const message = session.deriveEventMessage(session.eventAt(seq))
-    const text = originalText(message)
-    for (const key of missing) if (!found.has(key) && text.includes(key)) found.set(key, seq)
+    const text = plain(originalText(message))
+    for (const key of missing) if (!found.has(key) && text.includes(plain(key))) found.set(key, seq)
     if (found.size === missing.length) break
   }
   const prefix = PLAN.missing

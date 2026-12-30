@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import { activity, recall, saveCheckpoint } from '../src/history.js'
+import { PAGE_BYTES, activity, recall, saveCheckpoint } from '../src/history.js'
 import { extractCommands } from '../src/protocol.js'
 import { buildSnapshot, renderIndex, renderNodes } from '../src/snapshot.js'
 import { checkOf, checkResult } from '../src/outline.js'
@@ -35,7 +35,7 @@ function tool(h, step, name, args, result, isError = false) {
   const callId = `id-${step}`
   const call = { name, arguments: JSON.stringify(args) }
   session.append('step/start', at)
-  const answer = createAssistantMessage({ source: session.requestHeader().config, content: [{ type: 'tool-call', id: callId, ...call }] })
+  const answer = createAssistantMessage({ source: session.requestHeader().config, content: [text('Next.'), { type: 'tool-call', id: callId, ...call }] })
   session.append('assistant/message', { ...at, message: answer, stream: [] }, appended)
   session.append('tool/call', { ...at, callId, ...call })
   const message = createToolResultMessage({ callId, content: [text(result)], isError })
@@ -43,24 +43,39 @@ function tool(h, step, name, args, result, isError = false) {
   session.append('step/end', at)
 }
 
-test('lock the latest user in the middle and only the unread tool pair; both sides are curatable', on({ turns: 1 }, async h => {
+test('lock the last answer, the latest user in the middle and only the unread tool pair; both sides are curatable', on({ turns: 1 }, async h => {
   assert.equal(CurationConfig({}).protectTailTokens, 0)
   h.addTurn(2, { result: 'a'.repeat(6000), finish: false })
   tool(h, 2, 'bash', { command: 'npm test', description: 'Run type tests' }, 'b'.repeat(6000))
   tool(h, 3, 'read', { file_path: 'notes.md' }, 'c'.repeat(6000))
   const plan = planOf(h)
   const { nodes, segments, curatableTokens } = plan.snapshot
+  const answer = nodes.find(n => n.kind === 'assistant')
   const question = nodes.findLast(n => n.kind === 'user')
-  assert.deepEqual(nodes.filter(n => n.locked).map(n => n.kind), ['system', 'user', 'assistant', 'tool'])
+  assert.deepEqual(nodes.filter(n => n.locked).map(n => n.kind), ['system', 'assistant', 'user', 'assistant', 'tool'])
   assert.equal(curatableTokens, nodes.filter(n => !n.locked).reduce((n, item) => n + item.tokens, 0))
   assert.equal(segments.length, 2)
   assert.ok(segments[0].endIdx < question.index && segments[1].startIdx > question.index)
-  assert.match(plan.mark([{ ...drop('S1'), to_segment: 'S2' }]), like(PLAN.protected(question.seq)))
+  assert.match(plan.mark([{ ...drop('S1'), to_segment: 'S2' }]), like(PLAN.protected(answer.seq)))
   assert.equal(plan.marks.length, 0)
   plan.mark([drop('S1'), drop('S2')])
   assert.equal(plan.marks.length, 2)
   h.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
-  assert.deepEqual(planOf(h).snapshot.nodes.filter(n => n.locked).map(n => n.kind), ['system', 'user'])
+  // The person stopped the turn before there was an answer, so the one before it is the last they have seen.
+  assert.deepEqual(planOf(h).snapshot.nodes.filter(n => n.locked).map(n => n.kind), ['system', 'assistant', 'user'])
+  h.addTurn(3)
+  const later = planOf(h).snapshot.nodes
+  assert.deepEqual(later.filter(n => n.locked), [later[0], ...later.slice(-2)])
+  // Half an answer doesn't take the place of the last whole one.
+  const at = { turn: 4, step: 1 }
+  h.session.append('turn/start', { turn: 4 })
+  h.session.append('step/start', at)
+  h.session.append('user/message', personSays('那第二个呢？'), appended)
+  h.session.append('assistant/message', { ...at, interrupted: true, message: createAssistantMessage({ source: h.session.requestHeader().config, content: [text('让我看')] }), stream: [] }, appended)
+  h.session.append('step/end', at)
+  h.session.append('turn/end', { turn: 4, reason: { kind: 'aborted' } })
+  const stopped = planOf(h).snapshot.nodes
+  assert.deepEqual(stopped.filter(n => n.locked), [stopped[0], ...stopped.slice(-3)])
 }))
 
 test('a huge unread tool pair or last message still admits curation', on({ turns: 1 }, async h => {
@@ -68,6 +83,9 @@ test('a huge unread tool pair or last message still admits curation', on({ turns
   assert.ok(planOf(h).snapshot.nodes.slice(-2).every(n => !n.locked))
   h.session.append('user/message', personSays('b'.repeat(250000)), appended)
   assert.equal(planOf(h).snapshot.nodes.at(-1).locked, false)
+  h.session.append('step/start', { turn: 2, step: 2 })
+  h.session.append('assistant/message', { turn: 2, step: 2, message: createAssistantMessage({ source: h.session.requestHeader().config, content: [text('c'.repeat(250000))] }), stream: [] }, appended)
+  assert.deepEqual(planOf(h).snapshot.nodes.filter(n => n.locked).map(n => n.kind), ['system'])
 }))
 
 test('before the first curation no groups; after it the new group is empty, then grows', on({ script: [`${mark(drop('S1'), drop('S2'))}\n${DONE}`, DONE, DONE] }, async h => {
@@ -82,7 +100,7 @@ test('before the first curation no groups; after it the new group is empty, then
   assert.match(renderNodes(snapshot, 1, 1), /seq 3 .*user: 问题 1：ORIGINAL-1/)
   h.addTurn(9)
   const added = renderIndex(planOf(h).snapshot)
-  assert.match(added, new RegExp(`${like(INDEX.added).source} · [1-9].*\n— +seq \\d+ .*ORIGINAL-9.* \\[protected\\]\nS\\d+ .*ORIGINAL-9`))
+  assert.match(added, new RegExp(`${like(INDEX.added).source} · [1-9].*\n— +seq \\d+–\\d+ .*问题 9.*回答 9.* \\[protected\\]$`))
   await h.curate()
   assert.match(lastText(h.model.calls[1]), like(`${INSTRUCTION.steps}\n\n1. ${INSTRUCTION.lookUp(true)}\n2. ${INSTRUCTION.noteStep.write}\n3. ${INSTRUCTION.mark}`))
   assert.match(renderIndex(planOf(h).snapshot), new RegExp(`${like(INDEX.added).source} · 0$`))
@@ -120,7 +138,7 @@ test('old memory baselines can be merged; only the latest is expected to return'
   assert.equal(plan.marks[0].returningTokens, memory[2].tokens)
 }))
 
-test('native checkpoints ignore inline tags and recent excerpts; view pages in 16 KiB', on({ turns: 110, filler: '完整原文'.repeat(64), script: [cmd({ op: 'view', segments: ['S1'] }), DONE, DONE] }, async h => {
+test('native checkpoints ignore inline tags and recent excerpts; a long view comes in pages', on({ turns: 110, filler: '完整原文'.repeat(64), script: [cmd({ op: 'view', segments: ['S1'] }), DONE, DONE] }, async h => {
   const content = [text('Read <compacted-summary>. <recent-messages> comes after it.\n<compacted-summary>\n真正的概括\n</compacted-summary>\n<recent-messages>\n近期摘抄\n</recent-messages>')]
   replaceRanges({ session: h.session, meter: h.ctx.get('tokenMeter'), items: [{ seqs: h.session.surface.nodes.slice(1, -2), content, summary: content, provider: 'fake', model: 'fake' }] })
   const plan = planOf(h)
@@ -131,7 +149,9 @@ test('native checkpoints ignore inline tags and recent excerpts; view pages in 1
   await h.curate()
   const result = (await h.lastRecord()).rounds[0].transcript.find(e => e.role === 'results').text
   assert.match(result, /\d+ lines left.*lines: "\d+-\d+"/)
-  assert.ok(Buffer.byteLength(result) <= 16384)
+  // There is plenty of space, so a page is three times as long as in the conversation.
+  const bytes = Buffer.byteLength(result)
+  assert.ok(bytes > 2 * PAGE_BYTES && bytes < 3 * PAGE_BYTES + 500, String(bytes))
 }))
 
 test('file edits, command descriptions and the final test summary are program facts', on({ turns: 1 }, async h => {
@@ -152,6 +172,7 @@ test('file edits, command descriptions and the final test summary are program fa
   saveCheckpoint(h.session)
   assert.match(recall(h.session), /# pass 281 · # fail 1/)
   for (const command of ['npm run lint | tee out', 'echo npm test', 'cat /test-file']) assert.equal(checkOf({ name: 'bash', arguments: { command } }), undefined)
+  for (const [command, run] of [['cd C:\\app; npm test', 'npm test'], ['.\\node_modules\\.bin\\vitest run', '.\\node_modules\\.bin\\vitest run'], ['py -m pytest -q', 'py -m pytest -q']]) assert.equal(checkOf({ name: 'pwsh', arguments: { command } }), run)
   const report = summary => checkResult('npm test', { content: [text(summary)] }, 20)
   for (const summary of ['started background job bash-12', 'packed 29 failed 0', '# pass 2', 'ok', 'error [exit code: 1]']) assert.equal(report(summary), undefined)
   for (const summary of ['Tests  12 passed (12)', 'Tests: 1 failed, 8 passed, 9 total', 'test result: ok. 2 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; finished in 0.10s', '=== 14 passed, 1 warning in 0.10s ===']) assert.deepEqual(report(summary), { summary, seq: 20 })
@@ -175,15 +196,21 @@ test('quotes preserve roles, spaces and literal markup without permitting a new 
 }))
 
 test('preview points to absent identifiers, paths and numbers but does not block done', on({ turns: 1 }, async h => {
-  const { seq } = h.session.append('user/message', personSays('Keep `verifyState` in /src/state.js, #814 at 15999. ' + 'x'.repeat(8000)), appended)
+  const { seq } = h.session.append('user/message', personSays('Keep `verifyState` in /src/state.js and C:\\app\\state.js, #814 at 15999. ' + 'x'.repeat(8000)), appended)
   h.addTurn(2)
   const plan = planOf(h, 'Keep `verifyState`')
-  plan.checkpoints = [{ notes: 'Keep `verifyState` in /src/state.js, #814 at 15999.' }]
+  plan.checkpoints = [{ notes: 'Keep `verifyState` in /src/state.js and C:\\app\\state.js, #814 at 15999.' }]
   plan.mark([{ action: 'summarize', segment: 'S2', text: 'verifyState' }])
   const preview = plan.preview()
-  for (const key of ['/src/state.js', '#814', '15999']) assert.ok(preview.includes(`${key} · seq ${seq}`), preview)
+  for (const key of ['/src/state.js', 'C:\\app\\state.js', '#814', '15999']) assert.ok(preview.includes(`${key} · seq ${seq}`), preview)
   assert.doesNotMatch(preview, /verifyState · seq/)
-  plan.writeNotes('/src/state.js, #814 at 15999.')
+  // In the call the path is JSON.
+  tool(h, 2, 'write', { file_path: 'C:\\app\\new.js' }, 'written')
+  const next = planOf(h, 'none')
+  next.checkpoints = [{ notes: 'C:\\app\\new.js' }]
+  next.mark([{ action: 'summarize', segment: 'S2', text: 'verifyState' }])
+  assert.match(next.preview(), like(PLAN.complete))
+  plan.writeNotes('/src/state.js and C:\\app\\state.js, #814 at 15999.')
   assert.doesNotMatch(plan.preview(), like(PLAN.missing))
   plan.done()
   assert.equal(plan.committed, true)

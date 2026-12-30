@@ -1,7 +1,8 @@
 /** Accounting and cleanup of what the plugin stores about conversations. @module storage */
 import { lstat, mkdir, open, readFile, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { ARCHIVE_DIR, ARCHIVE_NAME, writePrivate } from './archive.js'
+import { ARCHIVE_DIR, ARCHIVE_NAME } from './archive.js'
+import { writePrivate } from './files.js'
 import { RECORD_NAME, redact, sessionDirName } from './records.js'
 import { LABELS } from './prompts.js'
 

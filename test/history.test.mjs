@@ -232,6 +232,15 @@ test('where else a text stands does not take the space of the lines that were fo
   }
 })
 
+test('a list of lines that is cut off says so, and how many there are', () => {
+  const session = makeSession({ pairs: 2 })
+  const say = (seq, n) => { session.eventAt(seq).data.message.content = [{ type: 'text', text: Array.from({ length: n * 2 }, (_, i) => (i % 2 ? 'other' : 'HIT')).join('\n') }] }
+  say(1, 20)
+  say(3, 21)
+  const odd = n => Array.from({ length: n }, (_, i) => i * 2 + 1).join(', ')
+  assert.equal(recall(session, { find: 'HIT' }, new Set(session.surface.nodes)), RECALL.noRemoved(41, `seq 1 lines ${odd(20)}; seq 3 lines ${odd(20)}, … (21 in all)`))
+})
+
 test('a long line paginates on Unicode boundaries with no loss, including a blank line', on(async h => {
   const text = '中文X😀'.repeat(8000)
   const { seq } = h.session.append('user/message', personSays(`first\n${text}\n\nlast`), { surfaceOp: 'append' })

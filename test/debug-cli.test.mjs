@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { writePrivate } from '../src/archive.js'
+import { writePrivate } from '../src/files.js'
 import { cmd } from './helpers.mjs'
 import { makeHost } from './host.mjs'
 

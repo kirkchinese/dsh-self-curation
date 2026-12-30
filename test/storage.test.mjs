@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { cmd, like } from './helpers.mjs'
+import { assertPrivate, cmd, like } from './helpers.mjs'
 import { RESULT } from '../src/prompts.js'
 import { makeHost } from './host.mjs'
 import { RecordStore } from '../src/records.js'
@@ -167,7 +167,7 @@ test('a failed partial ENOSPC write leaves neither a visible archive nor a tempo
   const original = fs.writeFile
   let attempts = 0
   fs.writeFile = async (path, text, options) => {
-    if (typeof path === 'string' && path.startsWith(host.engine.archive.dir + '/') && path.endsWith('.tmp')) {
+    if (typeof path === 'string' && path.startsWith(host.engine.archive.dir + sep) && path.endsWith('.tmp')) {
       attempts++
       await original(path, text.slice(0, 10), options)
       throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
@@ -222,7 +222,7 @@ test('clear removes text, preserves restore metadata and replaces paths with pri
   assert.doesNotMatch(JSON.stringify(redacted), /ORIGINAL|sensitive|transcript/)
   assert.doesNotMatch(JSON.stringify(await host.history()), /sensitive/)
   assert.match(await readFile(path, 'utf8'), /清空.*会话记录/)
-  assert.equal((await stat(path)).mode & 0o777, 0o600)
+  await assertPrivate(path, 0o600)
   assert.doesNotMatch(await readFile(other, 'utf8'), /清空/)
   record.rounds[0].applied[0].restored = { at: Date.now(), seq: 88 }
   await engine.records.save(record) // restoration may have read the record before the clear
@@ -241,7 +241,7 @@ test('reconciliation needs prior proof, a readable nonempty list, the same physi
   const persistence = ctx.get('sessionPersistence')
   const [snapshot] = await persistence.list()
   const oldDir = dirname(snapshot.location.path)
-  assert.ok(oldDir.startsWith(join(root, 'sessions') + '/'))
+  assert.ok(oldDir.startsWith(join(root, 'sessions') + sep))
   const path = await archiveOf(host)
   await storage.reconcile()
   const keep = async () => { await storage.reconcile(); assert.ok((await stat(path)).size) }
@@ -387,7 +387,7 @@ test('state alone has deletion provenance and participates in reconciliation', a
   const dir = engine.records.sessionDir(id)
   const [snapshot] = await ctx.get('sessionPersistence').list()
   const old = dirname(snapshot.location.path)
-  assert.ok(old.startsWith(root + '/sessions/'))
+  assert.ok(old.startsWith(join(root, 'sessions') + sep))
   const fake = { list: async () => [{ ...snapshot, header: { id: 'another' } }], stat: async () => undefined }
   engine.storage.ctx = { get: key => key === 'sessionPersistence' ? fake : { get: () => undefined, list: () => [] } }
   await rename(old, join(root, 'gone'))
@@ -416,7 +416,7 @@ test('state, archive and record writes use the same private temporary format', a
   const original = fs.writeFile
   const names = []
   fs.writeFile = async (path, data, options) => {
-    if (typeof path === 'string' && path.startsWith(host.engine.dataDir + '/')) names.push([path, options.mode])
+    if (typeof path === 'string' && path.startsWith(host.engine.dataDir + sep)) names.push([path, options.mode])
     return original(path, data, options)
   }
   try {

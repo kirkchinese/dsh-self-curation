@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.0-rc.11 (2026-12-30)
+
+- Windows and macOS are tested now, with every change, on the latest DSH: the unit tests, and a curation in a real DSH that the package was installed into. macOS needed nothing. On Windows, four things did:
+  - When another program, such as a virus scanner, had a file of the plugin open at that moment, a record, a setting or an original wasn't saved. It is tried again now, for about a second.
+  - PowerShell commands count like Bash ones, so the list of what is in the context shows what they were for and how the last test went.
+  - A preview also names paths with backslashes that would no longer be in the context, and doesn't miss them where a tool call holds them.
+  - A passage of several lines is found and can be quoted when a program ended them the way Windows does.
+- The model's last answer is protected now, like your latest message, because your reply may be just “yes, the second one”. The instruction already said to keep it, but the list didn't say where it was: it could share a segment with long tool results, and marking that segment would have cut it.
+- During a curation, `view` shows up to three times as much at once, depending on the space left, as `read` already did. In a real curation of 841K tokens, two of the six steps went into fetching the rest of a list, and every step reads the whole context again.
+- Restoring a passage while the conversation is running: the dialog waits for it to finish, so you don't have to close it and come back. Turning the plugin off or upgrading it waits for a restore that is still being saved.
+- The development scripts are written for Node, so they run on Windows too. `node test/real-dsh.mjs` installs the package into a temporary DSH and curates once.
+- During a curation, `find` points at the lines of a message that is still in the context. It lists 20 of them, and now says so when there are more, with their number.
+
 ## 1.0.0-rc.10 (2026-12-30)
 
 - Debug mode asks nothing by itself any more. It keeps what the model had in front of it during the latest five curations, and a request is only sent when somebody asks, in the panel or with `scripts/debug.mjs ask`. Without a question of your own, that puts the usual ones.

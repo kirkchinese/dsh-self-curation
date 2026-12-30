@@ -1,5 +1,5 @@
-# Unit tests on every supported DSH line. They run on DSH's own session store and
-# token meter; no model is called and no key is needed.
+# Unit tests on DSH's own session store and token meter, then one curation in a real
+# DSH with a scripted model. No model is called and no key is needed.
 name: test
 
 on:
@@ -13,14 +13,20 @@ permissions:
   contents: read
 
 jobs:
-  unit:
-    runs-on: ubuntu-latest
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         node: [22, 24]
         # The two lowest supported versions stay fixed; the tags move on with new releases.
         dsh: ['0.3.0-rc.4', '0.4.0-rc.1', latest, next]
+        include:
+          # The other systems once, with what a new user gets there.
+          - { os: windows-latest, node: 24, dsh: latest }
+          - { os: macos-latest, node: 24, dsh: latest }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -28,8 +34,17 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ matrix.node }}
+      # DSH installs plugins with pnpm. The temporary directory of Windows is on a disk where npm is several times as fast.
       - name: Install DSH ${{ matrix.dsh }}
-        run: npm install --global --prefix "$RUNNER_TEMP/dsh" --no-audit --no-fund --ignore-scripts "@deepseek-ai/dsh@${{ matrix.dsh }}"
-      - run: sh scripts/link-dsh.sh "$RUNNER_TEMP/dsh/lib/node_modules/@deepseek-ai/dsh"
+        shell: bash
+        env:
+          npm_config_prefix: ${{ runner.temp }}/npm
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+        run: |
+          npm install --global --no-audit --no-fund pnpm@11
+          npm install --global --no-audit --no-fund --ignore-scripts @deepseek-ai/dsh@${{ matrix.dsh }}
+          printf '%s\n' "$RUNNER_TEMP/npm" "$RUNNER_TEMP/npm/bin" >> "$GITHUB_PATH"
+      - run: npm run link-dsh
       - run: npm test
+      - run: npm run test:real
       - run: npm pack --dry-run

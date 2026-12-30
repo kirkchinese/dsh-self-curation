@@ -8,13 +8,13 @@
 
 ## 安装和升级
 
-需要 DSH 0.3（0.3.0-rc.4 起）或 0.4（0.4.0-rc.1 起）。在「插件 → 添加插件」里粘贴 `https://github.com/kirkchinese/dsh-self-curation`，或者运行：
+需要 DSH 0.3（0.3.0-rc.4 起）或 0.4（0.4.0-rc.1 起），Linux、macOS、Windows 都行。在「插件 → 添加插件」里粘贴 `https://github.com/kirkchinese/dsh-self-curation`，或者运行：
 
 ```sh
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-想固定在某个版本，在后面加上标签，例如 `github:kirkchinese/dsh-self-curation#v1.0.0-rc.10`。
+提示找不到 pnpm 时，先运行 `npm install -g pnpm`：DSH 靠它装插件。想固定在某个版本，在后面加上标签，例如 `github:kirkchinese/dsh-self-curation#v1.0.0-rc.11`。
 
 第一次装不用重启 DSH，刷新网页后，输入框旁会出现「整理」。
 
@@ -96,7 +96,7 @@ DSH 自带的压缩仍在原处：整理没成功、上下文又接近上限时�
 - 也可以让别的 AI 来问，一条命令拿到回答：
 
 ```sh
-cd "${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@kirkchinese/dsh-self-curation"
+cd "$HOME/.dsh/profiles/web/node_modules/@kirkchinese/dsh-self-curation"    # 设过 DSH_HOME 的，把 $HOME/.dsh 换成那个目录
 node scripts/debug.mjs list                    # 最近的整理，写着 open 的还能问
 node scripts/debug.mjs show latest             # 每一步想了什么、发了什么、得到什么、花了多少（摘要）
 node scripts/debug.mjs show latest --step 3    # 第 3 步的全文
@@ -108,7 +108,7 @@ node scripts/debug.mjs ask latest "问题"        # 问自己的问题
 
 ## 它是怎么做的
 
-1. 原来的任务先停下。模型看到当前的上下文、一份目录和即将加入的那条消息，把上次整理留下的和之后新增的放在一起，按眼前要做的事重新安排。放不下时，特别长的消息先只给首尾，它可以按需读全文。系统提示、你最新的提问、刚返回还没读过的工具结果不动，单条特别大的除外。
+1. 原来的任务先停下。模型看到当前的上下文、一份目录和即将加入的那条消息，把上次整理留下的和之后新增的放在一起，按眼前要做的事重新安排。放不下时，特别长的消息先只给首尾，它可以按需读全文。系统提示、你最新的提问、它最后的答复、刚返回还没读过的工具结果不动，单条特别大的除外。
 2. 接下来要用到、上下文里却没有具体内容的，它可以先查原文。然后写下要点，标出哪些概括、哪些省略，概括里可以引用原话。要点一个对话只有一份：不重写就一直留着，重写就整份取代。没标记的内容一字不动。整理期间不会运行其他工具。装了长期记忆插件时，它还会在要点末尾列出该记进去、但还没写的内容，供它整理后按那个插件的规则写入。
 3. 没有任何标记、同一次回复里有指令没成功、整理后反而变大时，会先提醒，再让它确认。变大到会立刻触发 DSH 压缩，或者放不下窗口的，不能提交。
 4. 一轮没做完，先应用做好的标记再继续，没确认过的增大除外。连续两轮没有进展就回到对话，由 DSH 自带的压缩兜底。
@@ -184,7 +184,8 @@ node scripts/debug.mjs ask latest "问题"        # 问自己的问题
 ## 开发
 
 ```sh
-sh scripts/link-dsh.sh          # 链接本机装的 DSH
-node --test test/*.test.mjs     # 用真的 DSH 会话存储，模型是脚本化的，不联网
-sh scripts/test-on.sh <DSH 目录>  # 在另一个 DSH 版本上跑
+node scripts/link-dsh.mjs            # 链接本机装的 DSH
+node --test test/*.test.mjs          # 用真的 DSH 会话存储，模型是脚本化的，不联网
+node test/real-dsh.mjs               # 装进一个临时的 DSH，用脚本化的模型整理一次
+node scripts/test-on.mjs <DSH 目录>  # 在另一个 DSH 版本上跑第二条
 ```

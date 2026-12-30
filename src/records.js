@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, rmdir } from 'node:fs/promises'
 import { join, sep } from 'node:path'
-import { writePrivate } from './archive.js'
+import { writePrivate } from './files.js'
 
 const STATE_FILE = 'state.json'
 export const RECORD_NAME = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\.json$/

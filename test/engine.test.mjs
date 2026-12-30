@@ -186,6 +186,13 @@ test('a request that fails half way keeps the marks made before it, and the next
 
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => `S${from + index}`)
 
+test('what is too long for the next model is not protected before the switch', on({
+  turns: 1, filler: 'x'.repeat(135_000), windows: { smaller: 65_536 }, curation: { thresholdTokens: 0, protectTailTokens: 0 }, script: [mark(drop('S1', 'S1', 'the list')), DONE],
+}, async (host) => {
+  await host.step([], undefined, { provider: 'fake', model: 'smaller' })
+  assert.equal((await host.lastRecord()).rounds[0]?.applied.length, 1)
+}))
+
 test('before a switch to a model with a smaller window, the model that holds the context curates it for the new one', on({
   turns: 12, filler: 'x'.repeat(20_000), windows: { smaller: 180_000 }, curation: { thresholdTokens: 0 },
   script: [mark(...range(1, 12).map(id => drop(id, id, '早期'))), DONE],
@@ -793,11 +800,11 @@ test('a command that is no object does not swallow the ones after it', on({ idle
   assert.equal((await host.lastRecord()).rounds[0].applied.length, 1)
 }))
 
-test('without extra tail the latest question stays but the last answer can be curated', on({ idle: true, turns: 2, curation: { protectTailTokens: 0 }, script: [mark(drop('S2', 'S2', 'answered')), DONE] }, async (host) => {
+test('without extra tail the latest question and its answer stay', on({ idle: true, turns: 2, curation: { protectTailTokens: 0 }, script: [mark(drop('S1', 'S1', 'over')), DONE] }, async (host) => {
   await host.curate()
-  assert.match(lastText(host.model.calls[0]), new RegExp(`${like(INSTRUCTION.protected).source}[^]*\n— +seq \\d+ .* \\[protected\\]`))
-  assert.match(JSON.stringify(host.messages()), /问题 2：ORIGINAL-2/)
-  assert.doesNotMatch(JSON.stringify(host.messages()), /回答 2：ORIGINAL-2/)
+  assert.match(lastText(host.model.calls[0]), new RegExp(`${like(INSTRUCTION.protected).source}[^]*\n— +seq \\d+–\\d+ .* \\[protected\\]`))
+  assert.match(JSON.stringify(host.messages()), /问题 2：ORIGINAL-2.*回答 2：ORIGINAL-2/)
+  assert.doesNotMatch(JSON.stringify(host.messages()), /ORIGINAL-1/)
 }))
 
 test('nothing keeps listening to a combined signal, which Node would keep for good with all that hangs on it', on({

@@ -2,10 +2,11 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RecordStore } from '../src/records.js'
+import { assertPrivate } from './helpers.mjs'
 
 const withStore = body => async () => {
   const dir = await mkdtemp(join(tmpdir(), 'self-curation-records-'))
@@ -51,8 +52,8 @@ test('a damaged file is skipped, and files are private', withStore(async (store)
   const dir = store.sessionDir('s1')
   await writeFile(join(dir, '2026-12-27T03-00-00-000Z-broken.json'), '{')
   assert.deepEqual((await store.history('s1')).map(entry => entry.id), ['a'])
-  assert.equal((await stat(dir)).mode & 0o777, 0o700)
-  assert.equal((await stat(join(dir, '2026-12-27T01-00-00-000Z-a.json'))).mode & 0o777, 0o600)
+  await assertPrivate(dir, 0o700)
+  await assertPrivate(join(dir, '2026-12-27T01-00-00-000Z-a.json'), 0o600)
 }))
 
 test('forgetting a session removes everything about it and nothing else', withStore(async (store) => {
