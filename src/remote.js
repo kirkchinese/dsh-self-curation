@@ -163,6 +163,7 @@ export class CurationRemote extends TypertRemoteService {
     const id = watchSchema.parse(rawSessionId)
     let dirty = true
     let wake
+    let pause = 15_000
     const off = this.api.subscribe(id, () => {
       dirty = true
       wake?.()
@@ -174,7 +175,7 @@ export class CurationRemote extends TypertRemoteService {
         if (!dirty) {
           await new Promise((resolve) => {
             wake = resolve
-            setTimeout(resolve, 15_000)
+            setTimeout(resolve, pause)
           })
           wake = undefined
           if (signal?.aborted === true) break
@@ -182,7 +183,10 @@ export class CurationRemote extends TypertRemoteService {
         dirty = false
         // Coalesce bursts of progress events into one frame.
         await new Promise(resolve => setTimeout(resolve, 120))
-        yield { type: 'overview', overview: await this.api.overview(id, signal) }
+        const overview = await this.api.overview(id, signal)
+        // A new conversation has no size until its first request goes out, and no event tells of that.
+        pause = overview.status === 'running' && overview.tokens === null ? 1000 : 15_000
+        yield { type: 'overview', overview }
       }
     } finally {
       off()

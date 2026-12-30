@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0-rc.12 (2026-12-30)
+
+- In a new conversation, the panel shows the size of the context about a second after the first message is sent. It used to say “after your next message” until the answer was complete, or for up to 15 seconds.
+
 ## 1.0.0-rc.11 (2026-12-30)
 
 - Windows and macOS are tested now, with every change, on the latest DSH: the unit tests, and a curation in a real DSH that the package was installed into. macOS needed nothing. On Windows, four things did:

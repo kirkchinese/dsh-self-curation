@@ -14,7 +14,7 @@
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-提示找不到 pnpm 时，先运行 `npm install -g pnpm`：DSH 靠它装插件。想固定在某个版本，在后面加上标签，例如 `github:kirkchinese/dsh-self-curation#v1.0.0-rc.11`。
+提示找不到 pnpm 时，先运行 `npm install -g pnpm`：DSH 靠它装插件。想固定在某个版本，在后面加上标签，例如 `github:kirkchinese/dsh-self-curation#v1.0.0-rc.12`。
 
 第一次装不用重启 DSH，刷新网页后，输入框旁会出现「整理」。
 

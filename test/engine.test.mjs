@@ -934,3 +934,19 @@ test('with a limit for the curation space, a large context is curated late and s
   assert.equal(record.trigger, 'pressure')
   assert.deepEqual(record.rounds[0].folded, [])
 }))
+
+test('a new conversation shows its size as soon as the first request is out, not only after the answer', on({ idle: true, turns: 0 }, async (host) => {
+  const closing = new AbortController()
+  const frames = host.ctx.get('selfCuration').watch('session-real', closing.signal)
+  const next = async () => (await frames.next()).value.overview
+  assert.deepEqual([(await next()).tokens, host.agent.status], [null, 'idle'])
+  const started = Date.now()
+  host.agent.phase = 'running'
+  host.ctx.emit('agent/status', { agent: host.agent, status: 'running' })
+  assert.deepEqual([(await next()).tokens, host.agent.status], [null, 'running'])
+  host.addTurn(1, { result: 'x', finish: false })
+  assert.ok((await next()).tokens > 0)
+  assert.ok(Date.now() - started < 5000)
+  closing.abort()
+  await frames.return()
+}))

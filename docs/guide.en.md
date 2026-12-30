@@ -14,7 +14,7 @@ Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1), on Linux, macOS or Win
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-If DSH says that pnpm is missing, run `npm install -g pnpm` first: DSH installs plugins with it. To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.11`.
+If DSH says that pnpm is missing, run `npm install -g pnpm` first: DSH installs plugins with it. To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.12`.
 
 The first installation needs no restart. Refresh the page, and Curate appears next to the message box.
 

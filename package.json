@@ -1,6 +1,6 @@
 {
   "name": "@kirkchinese/dsh-self-curation",
-  "version": "1.0.0-rc.11",
+  "version": "1.0.0-rc.12",
   "description": "Context self-curation for DeepSeek Harness: the model you are talking to decides when to tidy its context, what to keep word for word and what to summarize. Checkpoints, on-demand originals and a restore panel, so long tasks hold together.",
   "keywords": [
     "deepseek-harness",

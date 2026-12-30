@@ -300,6 +300,7 @@ export class SelfCurationEngine {
     ctx.on('agent/pre-step', (payload, next) => this.handlePreStep(payload, next), { prepend: true })
     ctx.on('agent/status', ({ agent, status }) => {
       if (status === 'idle') void this.onIdle(agent)
+      else this.emitChange(String(agent.session.id))
     })
     ctx.on('agent/created', async ({ agent, source }) => {
       void this.recover(agent)
