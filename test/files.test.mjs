@@ -27,8 +27,8 @@ test('a file that another program holds for a moment is still replaced', { skip:
   t.after(() => rm(dir, { recursive: true, force: true }))
   const path = join(dir, 'state.json')
   await writePrivate(path, 'old')
-  // Like a virus scanner: others may read the file, but neither write nor remove it.
-  const holder = spawn('powershell', ['-NoProfile', '-Command', `$file = [IO.File]::Open('${path}', 'Open', 'Read', 'Read'); 'open'; Start-Sleep -Milliseconds 400; $file.Close()`])
+  // Like a virus scanner: others may read the file, but neither write nor remove it. Without cmdlets: loading the module of Start-Sleep can take longer than the file is waited for.
+  const holder = spawn('powershell', ['-NoProfile', '-Command', `$file = [IO.File]::Open('${path}', 'Open', 'Read', 'Read'); [Console]::WriteLine('open'); [Threading.Thread]::Sleep(400); $file.Close()`])
   await once(holder.stdout, 'data')
   await writePrivate(path, 'new')
   assert.equal(await readFile(path, 'utf8'), 'new')

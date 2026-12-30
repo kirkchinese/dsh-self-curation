@@ -8,17 +8,19 @@ The model you are talking to tidies its own context: what matters stays word for
 
 ## Install and upgrade
 
-Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1), on Linux, macOS or Windows. In Plugins → Add plugin, paste `https://github.com/kirkchinese/dsh-self-curation`, or run:
+It needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1). The web app works on Linux, macOS and Windows; the desktop app has been tried on Linux only. In Plugins → Add plugin, enter `@kirkchinese/dsh-self-curation`, select Install, then Enable now. Or run:
 
 ```sh
-dsh plugin --profile web add github:kirkchinese/dsh-self-curation
+dsh plugin --profile web add @kirkchinese/dsh-self-curation
 ```
 
-If DSH says that pnpm is missing, run `npm install -g pnpm` first: DSH installs plugins with it. To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.12`.
+It is ready when Curate appears next to the message box. If it doesn't, refresh the page; DSH needs no restart. If the web app says that pnpm is missing, run `npm install -g pnpm` first: it installs plugins with pnpm.
 
-The first installation needs no restart. Refresh the page, and Curate appears next to the message box.
+**To upgrade**: when there is a new version, the plugin page shows a button that updates it, without a restart. Or run the command above with `@latest` after the package name, then restart DSH and refresh the page. Settings and curation records stay. After an upgrade, the first request of an existing conversation may reread all of it, particularly on Claude.
 
-**To upgrade**: if you installed it on the command line, run the command above again. In the web page, uninstall it on the plugin page first, then add it once more. Settings and curation records stay. Then restart DSH and refresh the page. Adding it again without uninstalling reports an error, and installing another plugin later may bring the old version back. After an upgrade, the first request of an existing conversation may reread all of it, particularly on Claude.
+DSH doesn't install a version that is less than 24 hours old by default; you get the one before it, if there is one. To have it right away, name the version, for example `@kirkchinese/dsh-self-curation@1.0.0`. The update button has no such limit.
+
+**Installed from GitHub** (you entered `github:` or `https://github.com/…`), there is no update button. Uninstall it on the plugin page (in the ⋯ menu on DSH 0.4), install it by the package name above, then restart DSH and refresh the page. Adding the address again without uninstalling reports an error, and installing another plugin later may bring the old version back.
 
 DSH's own compaction stays available. It takes over when a curation did not work out and the context gets close to the limit, and `/compact` still works.
 
@@ -45,7 +47,7 @@ To opt in conversation by conversation instead, set Curate automatically to Only
 It can judge wrong, but the originals are still in the session log. With `recall_context` the model can list checkpoints, search text and read original lines, and it can put details back during the next curation. You can also read and restore originals in the panel.
 
 **What does it cost, and how long does it take?**
-The model reads the context while curating. It can use the cache when the model and the start of the request are unchanged and the cache is still alive. Because a curation changes earlier messages, the next request rereads what remains. In our tests a curation took 10 to 30 seconds on average, depending on the test; the one that looked up originals took 74. Real conversations take longer: the author's own seven curations, at 570K to 650K tokens each, took one to five minutes with Claude Opus 5.6 and GPT-6.3.
+The model reads the context while curating. It can use the cache when the model and the start of the request are unchanged and the cache is still alive. Because a curation changes earlier messages, the next request rereads what remains. In our tests a curation took 10 to 30 seconds on average, depending on the test; the one that looked up originals took 74. Real conversations take longer: the author's own 20 curations, at 440K to 840K tokens each, took between 45 seconds and five and a half minutes, with a median just under two minutes (Claude Opus 5.6 and GPT-6.3).
 
 **Does it save tokens to curate later?**
 By our estimate it takes more. Every step rereads the whole context, so the larger it is, the more each step reads. We worked it out from 13 of the author's long conversations (33,000 steps), assuming that a curation writes 10K tokens and leaves 80K: when it starts at about 840K instead of 650K, there are a quarter fewer curations, but a quarter more tokens are read. With cached input at a tenth of the input price, cache writes at 1.25 times and output at five times, that comes to about 20% more in all. What you get for it is that details stay longer, the work is interrupted less often, and the model has more chances to pick the moment itself. To spend less with a large window, set “Most space to keep for curation” to Unlimited, and lower the percentage above it if that isn't enough.
@@ -75,7 +77,7 @@ Select Change settings at the bottom of the panel, then Self-curation under Comp
 | --- | --- | --- |
 | Curate automatically | all conversations | Or only the ones you turn on. A conversation's own switch comes first. Off means no conversation is curated, not even by hand; checkpoints and existing recall tools still work. Subagent conversations are not curated automatically unless you turn that on in Advanced |
 | When to curate automatically | 65% | Share of the window, capped by usable space and DSH's compaction threshold. In windows above about 280K the next setting decides |
-| Most space to keep for curation | 100K | What looking up originals and writing summaries may take. The most a real curation has used is 42K, instruction included, so a large window need not keep as much as the percentage says: with 1M, curation starts at 760K to 900K, depending on how much the model may answer at once and never above DSH's own threshold, which on DSH 0.3 is lower, about 730K to 800K. Choose from 80K to 200K, or Unlimited to go by the percentage alone; curation then starts earlier, and every step reads less |
+| Most space to keep for curation | 100K | What looking up originals and writing summaries may take. Most real curations used less than 40K, instruction included, and the two that looked up the most originals took 63K and 100K, so a large window need not keep as much as the percentage says: with 1M, curation starts at 760K to 900K, depending on how much the model may answer at once and never above DSH's own threshold, which on DSH 0.3 is lower, about 730K to 800K. Choose from 80K to 200K, or Unlimited to go by the percentage alone; curation then starts earlier, and every step reads less |
 | Let the model request curation | on | Only in conversations with automatic curation on. Subagents do not get this tool |
 | When the model can ask | 60% | Share of the automatic threshold. Choose 40%, 50%, 60%, 70%, 80%, or Unlimited. With Unlimited, usage is reported from 60% on |
 | Curate while idle | off | At most once after a completed turn with no subagents running, 50 minutes after the last request; change the delay in Advanced. The call is wasted if you never return |
@@ -164,12 +166,15 @@ In five long chats, the user and the model first establish names, code words, pr
 Take these numbers with care:
 
 - The lower threshold puts DSH's own compaction at a disadvantage. The system prompt and the tools take about 10K and do not shrink with it, and it kept more of the recent messages than its setting says, so about 51K were left after each compaction and the threshold was soon reached again. It therefore compacts more often and costs more.
+- The first run of the long tasks with self-curation gave 158/160 and was discarded, because the test environment had wrongly blocked it from searching its archive. With that fixed and one sentence added to the replacement text, the rerun gave 160/160, and so did another run later that day, after changes to how costs are estimated and when a curation starts. Both are older than rc.1. The instructions for a curation have been rewritten since, and we have not repeated these tasks on 1.0.0.
+- A program grades the answers by rules, and at first the rules failed some answers that said the right thing in other words. With the rules corrected, all answers were graded again, the same way for every group: DSH's own compaction went from 144 to 148, the discarded first run of self-curation from 152 to 158, and that later run from 159 to 160. The numbers here are the corrected ones.
 - DSH 0.4 changed its compaction. We have not repeated the comparison.
-- Claude and GPT have not been compared with anything. Real use so far is seven curations in four long conversations of the author (five with Claude Opus 5.6, two with GPT-6.3): each finished in one go, and the work went on.
+- Claude and GPT have not been compared with anything. Real use so far is 20 curations in eight long conversations of the author (up to December 30, 2026; 15 with Claude Opus 5.6, five with GPT-6.3): each finished in one go, and the work went on.
 - Self-curation rated 0.2 higher than never compacting. That is within the noise: the raters could not tell them apart.
 
 ## Limits
 
+- The model writes the summaries and notes, and it can get a code or a number wrong: while we were recording a demo, one curation by DeepSeek Flash wrote down two wrong batch numbers. When a number matters, have it look up the original before using it.
 - Recall searches only text from this conversation, not images. In older conversations without the recall tool, the replacement text gives the archive path if a copy was saved.
 - When a curation starts right after an answer, a message you send at that moment is answered once it is done. You can stop the curation.
 - Incoming messages count toward usage but cannot be curated until the step after they arrive.

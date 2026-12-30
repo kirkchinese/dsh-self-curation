@@ -10,17 +10,25 @@ const SUBSCRIPTION = '@eddyskywalker/dsh-chatgpt-subscription'
 const CODEX = 'codex-chatgpt'
 const ACTIVE = 2 // Cordis FiberState.ACTIVE (a const enum)
 
-// Explicit npm package descriptions and READMEs, not a name match: threshold controls, audits,
-// manual commands, summary routers and tool/image pruners are not competitors.
+// The modules that a package puts into the profile, chosen by what its documentation says and not by
+// its name: threshold controls, audits, manual commands, summary routers and tool/image pruners are
+// not competitors, and neither is a package that has to be told to take over first.
 const COMPACTORS = new Set([
   // Replacement pressure engines (auto / compactIfNeeded).
   'dsh-live-compact', 'dsh-compaction-weave', 'dsh-auto-compaction-engine', 'dsh-compact-manager',
   'dsh-compaction-vcc', 'dsh-compaction-instant', 'dsh-compaction-adaptive', 'dsh-compaction-cacheaware',
-  'dsh-smart-compact', 'dsh-context-zip', 'dsh-compaction-sticky-window',
+  'dsh-smart-compact', 'dsh-context-zip', 'dsh-compaction-sticky-window', 'dsh-live-compact-x', '@aiwayds/dsh-dcp',
+  '@elvisw/dsh-magic-context', 'dsh-argp', 'dsh-compaction-tower', 'dsh-compaction-ggrc', 'dsh-ctxopt-compaction/engine',
+  // The model does it, and is reminded to.
+  'billion-context', 'billion-context-dsh', 'dsh-ebbing-context', '@gurp-s/dsh-wsc/engine',
+  '@gooftoken/dsh-proactive-compact', 'dsh-tool-compact', 'penro-loop',
   // Independent pre-step, fallback or end-of-task triggers.
   'dsh-auto-compact', 'dsh-background-compaction', 'dsh-compact-arsenal', 'dsh-context-selfedit',
   '@xiaobanli/dsh-compact-after-task',
 ])
+
+/** People know a module by the package it is in. */
+const packageName = module => module.split('/', module.startsWith('@') ? 2 : 1).join('/')
 
 /** A loader row may be revoked independently of its neighbours. */
 function visitRows(rows, visit) {
@@ -40,7 +48,7 @@ function hostPlugins(ctx) {
       if (name === SUBSCRIPTION) {
         const version = ctx.get('pluginPackages')?.packageOf(name, entry.parent.tree.ctx.baseUrl)?.version
         if (version) plugins.set(name, { config, version })
-      } else if (config.auto !== false && config.enabled !== false) plugins.set(name, {})
+      } else if (config.auto !== false && config.enabled !== false) plugins.set(packageName(name), {})
     })
   } catch {
     // A host may not expose Loader or its package inventory.
@@ -58,7 +66,7 @@ async function activePlugins(ctx, agent) {
     if (id !== undefined) {
       const preset = (await presets.compositionInventory()).find(item => item.id === id)
       visitRows(preset?.rows ?? [], row => {
-        if (row.enabled && row.fiberState === ACTIVE && COMPACTORS.has(row.moduleName)) plugins.set(row.moduleName, {})
+        if (row.enabled && row.fiberState === ACTIVE && COMPACTORS.has(row.moduleName)) plugins.set(packageName(row.moduleName), {})
       })
     }
   } catch {

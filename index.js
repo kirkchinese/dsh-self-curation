@@ -69,7 +69,7 @@ export const NOTE_LIMIT = 2000
 export const CurationConfig = z.object({
   conversations: z.union(['all', 'chosen', 'none']).default('all').description('Which conversations are curated without being asked: all of them, only those turned on in their panel or with /curate on, or none, which turns the plugin off. What was chosen for a conversation comes first.'),
   roomRatio: z.number().min(0.1).max(0.6).default(0.35).description('Share of the context window kept free for the curation room, up to roomLimitTokens.'),
-  roomLimitTokens: natural().default(100_000).description('Most tokens to keep free for the curation room, however large the window; 0 sets no limit. Curations have used 10K to 42K of it.'),
+  roomLimitTokens: natural().default(100_000).description('Most tokens to keep free for the curation room, however large the window; 0 sets no limit. Most curations used less than 40K of it, the largest 100K.'),
   thresholdTokens: natural().default(0).description('Absolute curation threshold in tokens; 0 derives it from roomRatio. Always capped at the trigger of DSH\'s own compaction.'),
   modelRequests: z.boolean().default(true).description('Let the model request curation in conversations with automatic curation on.'),
   idleCuration: z.boolean().default(false).description('Curate once during a long idle period after a completed turn.'),

@@ -83,6 +83,18 @@ test('recognizes active host and selected preset engines, not unrelated, disable
   assert.deepEqual(await inspectCoexistence({}), { warnings: [] })
 })
 
+test('names the package of a module, once, and leaves its other modules alone', async () => {
+  const { entries, services, warnings } = fixture()
+  entries[0].disabled = true
+  entries.push(entry('@gurp-s/dsh-wsc'), entry('dsh-compaction-weave/tool'), entry('dsh-live-compact-x'), entry('dsh-ctxopt-compaction/engine'))
+  const row = moduleName => ({ moduleName, enabled: true, fiberState: 2 })
+  const rows = ['dsh-ctxopt-compaction/engine', '@gurp-s/dsh-wsc/tool']
+  services.agentPresets = { composedPreset: () => 'standard', compositionInventory: async () => [{ id: 'standard', rows: rows.map(row) }] }
+  assert.deepEqual((await warnings()).map(w => w.plugin), ['dsh-live-compact-x', 'dsh-ctxopt-compaction'])
+  rows.push('@gurp-s/dsh-wsc/engine')
+  assert.deepEqual((await warnings()).map(w => w.plugin), ['dsh-live-compact-x', 'dsh-ctxopt-compaction', '@gurp-s/dsh-wsc'])
+})
+
 test('Codex counts each projected surface occurrence, caches resizes, and follows the live byte limit', async (t) => {
   const host = await makeHost({ turns: 1 })
   t.after(() => host.dispose())

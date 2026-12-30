@@ -3,9 +3,9 @@
  *
  * The room is the space the curation dialogue can use beyond the current
  * context. The plugin keeps `roomRatio` of the window free for it, 35% by
- * default, but at most `roomLimitTokens`. Real curations needed 10K to 42K,
- * whatever the window, so with the default of 100K only windows below about
- * 286K go by the ratio.
+ * default, but at most `roomLimitTokens`. Most real curations needed 10K to
+ * 40K, whatever the window, and the largest 100K, so with that as the default
+ * only windows below about 286K go by the ratio.
  * @module policy
  */
 

@@ -31,13 +31,21 @@ At turn 20, after several compactions, you ask: **“Why did we decide against a
 <tr><td>Sounds sensible, but you never said that.</td><td>It still knows your reason.</td></tr>
 </table>
 
-<sub>From our evaluation: actual model responses, shortened and translated from Chinese. Same user messages, same model (DeepSeek V4.1 Flash).</sub>
+<sub>From our evaluation: actual model responses, shortened and translated from Chinese. Same user messages, same model (DeepSeek V4.1 Flash). Five conversations had this question: DSH's own compaction got it wrong in two, self-curation in none.</sub>
+
+<div align="center">
+
+<a href="https://github.com/kirkchinese/dsh-self-curation/releases/download/v1.0.0/self-curation-film-1080p.mp4"><img src="docs/film-zh.webp" alt="Film poster: the whale girl holds a card that says “this one stays”" width="640" /></a>
+
+<sub>🎬 1:44, how it forgets and how it remembers · in Chinese, click to download · AI voice</sub>
+
+</div>
 
 ## Results
 
 ![Checks passed in long tasks: self-curation 100%, DSH built-in 92.5%. Continuity after 5 compactions: 90.3% against 73.9%. Blind rating, is it still the same companion: 4.6 against 3.8](docs/results-en.png)
 
-Across 15 tasks and 160 checks, self-curation passed all of them, the same as never compacting. DSH's own compaction missed 12, all of them about things mentioned only once, early on. The price is time: in the same tasks a curation took 11 to 19 seconds on average, DSH's own compaction 5 to 7. The current version thinks longer: 26 seconds on average in another test.
+Across 15 tasks and 160 checks, self-curation passed all of them, the same as never compacting. DSH's own compaction missed 12, all of them about things mentioned only once, early on. The price is time: in the same tasks a curation took 11 to 19 seconds on average, DSH's own compaction 5 to 7. A later version, rc.3, thinks longer: 26 seconds on average in another test.
 
 <sub>The sample is small and covers one model. DSH 0.4 changed its compaction, and we have not repeated the comparison. See the [evaluation method and its limitations](docs/guide.en.md#evaluation).</sub>
 
@@ -64,25 +72,27 @@ Across 15 tasks and 160 checks, self-curation passed all of them, the same as ne
 | **When** | By usage, whether or not a piece of work is done | The model can pick the end of a piece of work; at the threshold too |
 | **What is left** | A summary, plus a short recent stretch or excerpts | Notes, summaries, exact quotes, and untouched originals |
 | **A detail the summary missed** | Needs a separate lookup | The model brings the original back by itself |
-| **When it went wrong** | No way back | Restore one passage |
+| **When it went wrong** | Fork from a message before it and start over | Restore one passage |
 
 Designed for long-running work in one conversation: major refactors, extended debugging, long documents, plans that keep changing. If your conversations rarely use half of the window, you don't need it yet.
 
 ## Install
 
-In DSH, open **Plugins → Add plugin**, paste this address and select Install:
+In DSH, open **Plugins → Add plugin**, enter this package name, select Install, then Enable now:
 
 ```text
-https://github.com/kirkchinese/dsh-self-curation
+@kirkchinese/dsh-self-curation
 ```
 
 Or from a terminal:
 
 ```sh
-dsh plugin --profile web add github:kirkchinese/dsh-self-curation
+dsh plugin --profile web add @kirkchinese/dsh-self-curation
 ```
 
-Refresh the page, and Curate appears next to the message box. DSH does not need a restart. Requires DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1), on Linux, macOS or Windows. If DSH says that pnpm is missing, run `npm install -g pnpm` first: DSH installs plugins with it.
+It is ready when Curate appears next to the message box. If it doesn't, refresh the page; DSH does not need a restart. It works in the web app and the desktop app and requires DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1). The web app runs on Linux, macOS and Windows; the desktop app has been tried on Linux only. If the web app says that pnpm is missing, run `npm install -g pnpm` first: it installs plugins with pnpm.
+
+When there is a new version, the plugin page shows a button that updates it.
 
 ## Three steps
 
@@ -106,7 +116,7 @@ It can judge wrong, but the originals are still in the session log. The model ca
 <details>
 <summary><b>Does it work with Claude and GPT?</b></summary>
 
-Yes. By default the model of the conversation does the curating. Only DeepSeek has been measured against DSH's own compaction so far. Claude Opus 5.6 and GPT-6.3 have curated four of the author's own long conversations, seven times in all; each curation finished in one go, and the work went on. Good or bad, please [tell me](https://github.com/kirkchinese/dsh-self-curation/issues) how it goes.
+Yes. By default the model of the conversation does the curating. Only DeepSeek has been measured against DSH's own compaction so far. Claude Opus 5.6 and GPT-6.3 had curated eight of the author's own long conversations by December 30, 2026, 20 times in all; each curation finished in one go, and the work went on. Good or bad, please [tell me](https://github.com/kirkchinese/dsh-self-curation/issues) how it goes.
 
 </details>
 
@@ -121,6 +131,13 @@ The model reads the current context while curating, from the cache if it is stil
 <summary><b>Can I use it in a conversation that is already long?</b></summary>
 
 Yes. You can curate by hand right away, and automatic curation works too. The model's own requests come a little later: adding a tool halfway can force a full reread, so the plugin waits for a moment when that happens anyway.
+
+</details>
+
+<details>
+<summary><b>How is it different from other compaction plugins?</b></summary>
+
+They work in different ways. Some shorten old tool output on your machine, some turn the older part into a summary, and some let the model decide as well. What you get here: the curation happens apart from the conversation, and nothing of the process stays in it; something important from long ago can stay word for word; and you can compare and restore every change. The price is that the conversation stops meanwhile: in the author's own long conversations the median was just under two minutes, and the longest took five and a half. All of these plugins change the context, so use one at a time. In a conversation with automatic curation on, the panel tells you when it recognizes another one.
 
 </details>
 

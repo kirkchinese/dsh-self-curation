@@ -31,13 +31,21 @@ DSH 自带的压缩按新旧来，旧的都变成一篇摘要；自整理看的�
 <tr><td>听着很合理，可你从没这么说过。</td><td>你说的原因，它还记得。</td></tr>
 </table>
 
-<sub>出自评测题，两边都是模型的实际回答，有删节。用户说的话相同，模型也相同（DeepSeek V4.1 Flash）。</sub>
+<sub>出自评测题，两边都是模型的实际回答，有删节。用户说的话相同，模型也相同（DeepSeek V4.1 Flash）。有这道题的 5 个对话里，自带的压缩答错 2 个，自整理全都答对。</sub>
+
+<div align="center">
+
+<a href="https://github.com/kirkchinese/dsh-self-curation/releases/download/v1.0.0/self-curation-film-1080p.mp4"><img src="docs/film-zh.webp" alt="短片封面：鲸鱼娘抱着一张写着“这句不能丢”的卡片" width="640" /></a>
+
+<sub>🎬 1 分 44 秒，看它怎么忘、又怎么记住 · 点图下载短片 · 旁白由 AI 合成</sub>
+
+</div>
 
 ## 效果
 
 ![长任务检查点通过率：自整理 100%，DSH 自带 92.5%。压缩 5 次后的连续性：90.3% 对 73.9%。盲评还是不是同一个它：4.6 对 3.8](docs/results-zh.png)
 
-15 个任务、160 个检查点，自整理和从不压缩一样全部通过，DSH 自带的压缩丢了 12 个，都是早先只说过一次的事。代价是慢一些：同一组题里，一次整理平均 11–19 秒，自带的压缩 5–7 秒；现在的版本想得更久，另一组题里平均 26 秒。
+15 个任务、160 个检查点，自整理和从不压缩一样全部通过，DSH 自带的压缩丢了 12 个，都是早先只说过一次的事。代价是慢一些：同一组题里，一次整理平均 11–19 秒，自带的压缩 5–7 秒；后来的 rc.3 想得更久，另一组题里平均 26 秒。
 
 <sub>样本不大，只测了一个模型。DSH 0.4 改了自带的压缩，还没重新对比。怎么测的、哪些地方要打折扣，见[评测说明](docs/guide.zh.md#评测)。</sub>
 
@@ -64,25 +72,27 @@ DSH 自带的压缩按新旧来，旧的都变成一篇摘要；自整理看的�
 | **什么时候** | 按用量触发，不管任务告没告一段落 | 模型可以挑一段工作做完的时候，到线也会自动整理 |
 | **压完剩什么** | 一篇摘要，加最近的一小段或摘抄 | 要点、概括、原话引用，和没动过的原文 |
 | **摘要漏了细节** | 要另外回头查 | 模型自己把原文取回来 |
-| **压坏了** | 不能退 | 逐处还原原文 |
+| **压坏了** | 只能从压缩前的消息分叉，重新来过 | 逐处还原原文 |
 
 适合一个对话要干很久的活：大改代码、连着调试、写长文档、陪你一路改方案。要是对话很少用到窗口的一半，你暂时用不上它。
 
 ## 安装
 
-在 DSH 里打开**插件 → 添加插件**，粘贴下面的地址，点「安装」：
+在 DSH 里打开**插件 → 添加插件**，填入下面的包名，点「安装」，再点「立即启用」：
 
 ```text
-https://github.com/kirkchinese/dsh-self-curation
+@kirkchinese/dsh-self-curation
 ```
 
 或者用命令行：
 
 ```sh
-dsh plugin --profile web add github:kirkchinese/dsh-self-curation
+dsh plugin --profile web add @kirkchinese/dsh-self-curation
 ```
 
-刷新网页，输入框旁会出现「整理」，不用重启 DSH。需要 DSH 0.3（0.3.0-rc.4 起）或 0.4（0.4.0-rc.1 起），Linux、macOS、Windows 都行。提示找不到 pnpm 时，先运行 `npm install -g pnpm`：DSH 靠它装插件。
+输入框旁出现「整理」就装好了，没看到就刷新一下网页，不用重启 DSH。网页版和桌面端都能用，需要 DSH 0.3（0.3.0-rc.4 起）或 0.4（0.4.0-rc.1 起）。网页版支持 Linux、macOS、Windows，桌面端目前只试过 Linux 版。网页版提示找不到 pnpm 时，先运行 `npm install -g pnpm`：它靠 pnpm 装插件。
+
+以后有新版，插件页会给出更新按钮，点一下就好。
 
 ## 三步上手
 
@@ -106,7 +116,7 @@ dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 <details>
 <summary><b>Claude、GPT 能用吗？</b></summary>
 
-能，默认就用对话自己的模型来整理。对照评测目前只做过 DeepSeek；Claude Opus 5.6 和 GPT-6.3 在作者自己的 4 个长对话里整理过 7 次，都一次完成，接着做原来的事。用着好或不好，都欢迎[告诉我](https://github.com/kirkchinese/dsh-self-curation/issues)。
+能，默认就用对话自己的模型来整理。对照评测目前只做过 DeepSeek；Claude Opus 5.6 和 GPT-6.3 到 2026 年 12 月 30 日，在作者自己的 8 个长对话里整理过 20 次，都一次完成，接着做原来的事。用着好或不好，都欢迎[告诉我](https://github.com/kirkchinese/dsh-self-curation/issues)。
 
 </details>
 
@@ -121,6 +131,13 @@ dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 <summary><b>已经聊了很久的对话能用吗？</b></summary>
 
 能。装上就可以手动整理，到线也会自动整理。模型主动申请会晚一点开放：中途加工具可能让整个对话重读一遍，所以它会等一个本来就要重读的时机。
+
+</details>
+
+<details>
+<summary><b>和别的压缩插件有什么不同？</b></summary>
+
+做法不一样。有的在本机收短旧的工具输出，有的把较早的对话写成摘要，也有让模型自己决定的。自整理的特点是：整理单独进行，过程不留在对话里；很久以前的要紧话能一字不改地留着；每一处都能对照、还原。代价是整理时对话要停一会儿，作者自己的长对话里中位数不到两分钟，最长五分半。它们都会改上下文，建议同时只开一个；对话开着自动整理时，认得出来的，面板会提醒。
 
 </details>
 

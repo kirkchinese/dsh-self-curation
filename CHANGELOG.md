@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0 (2027-01-01)
+
+The first public version. A curation works as in 1.0.0-rc.12.
+
+- It is on npm: add `@kirkchinese/dsh-self-curation` on the plugin page. New versions show up there with a button that updates in place, without a restart, and the settings stay.
+- Tried in the DSH desktop app, 0.4.0-rc.2 for Linux: installing by name, curating, comparing, restoring, and starting the app again.
+- The panel recognizes 14 more plugins that compact conversations by themselves, among them Billion Context, Magic Context and Live Compact X, and says so when one of them is on.
+- The guide says more about the evaluation: the first run with self-curation gave 158/160 and was discarded, and the example in the readme went wrong in two of five conversations with DSH's own compaction. It also said that no curation had used more than 42K of its space; the largest has now used 100K.
+- The picture that explains a curation still promised that you could undo all of it. That went away in 1.0.0-rc.9; you restore passages one by one.
+
 ## 1.0.0-rc.12 (2026-12-30)
 
 - In a new conversation, the panel shows the size of the context about a second after the first message is sent. It used to say “after your next message” until the answer was complete, or for up to 15 seconds.
