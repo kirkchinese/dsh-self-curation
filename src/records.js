@@ -35,6 +35,8 @@ export function redact(record, cleared = record.cleared ?? Date.now()) {
   delete record.note
   delete record.notes
   delete record.error
+  delete record.interview
+  if (record.since) delete record.since.again
   for (const round of record.rounds ?? []) {
     delete round.transcript
     delete round.error
@@ -67,6 +69,7 @@ export function summarizeRecord(record) {
     note: record.note,
     notes: record.notes,
     outcome: record.outcome,
+    asked: record.interview?.length ?? 0,
     before: record.before,
     after: record.after,
     rounds: rounds.length,
@@ -81,7 +84,6 @@ export function summarizeRecord(record) {
     usage: record.usage,
     route: record.route,
     error: record.error,
-    undone: record.undone,
     restored: marks.filter(mark => mark.restored !== undefined).length,
     cleared: record.cleared,
   }
@@ -141,19 +143,30 @@ export class RecordStore {
    * Save one curation record; saving it again replaces it. When space is
    * short, its room dialogue is left out.
    * @param {any} record - the record; `id`, `sessionId` and `startedAt` are required.
-   * @returns {Promise<void>}
+   * @param {{entry: object, signal: AbortSignal}} [append] - append to the latest disk copy inside the same write queue as a restore.
    */
-  async save(record) {
+  async save(record, append) {
     const write = async () => {
-      if (this.storage?.gone.has(record.sessionId)) return
+      if (this.storage?.gone.has(record.sessionId) || append?.signal.aborted) return
       const dir = this.sessionDir(record.sessionId)
       await mkdir(dir, { recursive: true, mode: 0o700 })
       const path = join(dir, recordFile(record))
       // A different host may have cleared the copy a restore is working on.
-      const cleared = await readFile(path, 'utf8').then(text => JSON.parse(text).cleared, error => {
+      const previous = await readFile(path, 'utf8').then(text => JSON.parse(text), error => {
         if (error.code !== 'ENOENT') throw error
       })
-      const stored = cleared == null ? await this.storage?.fitRecord(record, path) ?? record : redact(structuredClone(record), cleared)
+      const cleared = previous?.cleared
+      if (append) {
+        if (!previous || cleared != null) return
+        record = previous
+        ;(record.interview ??= []).push(append.entry)
+      } else if (previous?.interview) {
+        // A restore may have started before the last answer arrived.
+        record = { ...record, interview: previous.interview }
+      }
+      // An answer is small. Making it fit would cost the account of the curation it is about.
+      const stored = cleared != null ? redact(structuredClone(record), cleared) : append ? record : await this.storage?.fitRecord(record, path) ?? record
+      if (append?.signal.aborted) return
       await writePrivate(path, `${JSON.stringify(stored, null, 2)}\n`)
       this.storage?.invalidate()
       this.summaries.set(path, summarizeRecord(stored))

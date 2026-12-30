@@ -75,7 +75,7 @@ test('before the first curation no groups; after it the new group is empty, then
   await h.curate()
   const first = lastText(h.model.calls[0])
   assert.match(first, like(`${INSTRUCTION.steps}\n\n1. ${INSTRUCTION.noteStep.write}\n2. ${INSTRUCTION.mark}`))
-  for (const text of [INSTRUCTION.lookUp, INSTRUCTION.drift]) assert.doesNotMatch(first, like(text))
+  for (const text of [INSTRUCTION.lookUp(true), INSTRUCTION.drift]) assert.doesNotMatch(first, like(text))
   assert.match(first, like(INSTRUCTION.keep(false)))
   const snapshot = planOf(h).snapshot
   assert.match(renderIndex(snapshot), new RegExp(`${like(INDEX.previous).source}[\\s\\S]*${like(INDEX.summary(ANY, ANY, false)).source}[\\s\\S]*${like(INDEX.added).source} · 0$`))
@@ -84,7 +84,7 @@ test('before the first curation no groups; after it the new group is empty, then
   const added = renderIndex(planOf(h).snapshot)
   assert.match(added, new RegExp(`${like(INDEX.added).source} · [1-9].*\n— +seq \\d+ .*ORIGINAL-9.* \\[protected\\]\nS\\d+ .*ORIGINAL-9`))
   await h.curate()
-  assert.match(lastText(h.model.calls[1]), like(`${INSTRUCTION.steps}\n\n1. ${INSTRUCTION.lookUp}\n2. ${INSTRUCTION.noteStep.write}\n3. ${INSTRUCTION.mark}`))
+  assert.match(lastText(h.model.calls[1]), like(`${INSTRUCTION.steps}\n\n1. ${INSTRUCTION.lookUp(true)}\n2. ${INSTRUCTION.noteStep.write}\n3. ${INSTRUCTION.mark}`))
   assert.match(renderIndex(planOf(h).snapshot), new RegExp(`${like(INDEX.added).source} · 0$`))
 }))
 

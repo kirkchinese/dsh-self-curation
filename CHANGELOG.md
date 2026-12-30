@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0-rc.9 (2026-12-30)
+
+- The instruction for a curation now says that it goes both ways. Work you have come back to, after an earlier curation shortened or dropped it, gets its details back from the log, and the model is told to open the old summary before it writes anything, because a summary can't tell what it left out. GPT, Claude Opus and DeepSeek Flash did this before; in a test with eight wishes that the old summary didn't mention, Kimi now found all of them in 3 of 3 runs instead of 1 of 3, and Claude Haiku in 3 of 4 instead of 1 of 6.
+- A conversation with a panel of its own, such as a Citer topic, now has its own curation page. Its Curate button used to open the page of the main conversation, so there was no way to see its usage or to turn curation on or off. The page opens in a small window beside it.
+- Debug mode, under Advanced and off by default. After each curation the model that did it is asked, in the background, how it went, and you can go on asking it in the panel. This works for the latest five curations, until DSH restarts or debug mode is turned off. `scripts/debug.mjs` lists curations, shows them step by step and asks from the command line, so that another AI can do it too.
+- The guide and the settings page say what it costs to curate later. Every step rereads the whole context, so by our estimate a larger one takes more tokens, not fewer: worked out from 13 of the author's long conversations, starting at about 840K instead of 650K means a quarter fewer curations and a quarter more tokens read.
+- Removed Undo curation. The originals are still in the session log: the model can retrieve them with `recall_context`, and you can restore a passage in place. To start again from an earlier message, use DSH’s fork instead.
+
 ## 1.0.0-rc.8 (2026-12-29)
 
 - What the model reads has been written anew. The instruction for a curation used to be a list of rules. Now it explains: why the conversation has stopped, what will be left afterwards, how to judge what to keep and why, what to write down, and only then the commands, with one complete example. Five models from five makers compared both versions without knowing which was new, and all five preferred this one. In trials on real conversations, the notes GPT-6.3 writes grew from about 300 characters to 770–980 and held what the next step needed.

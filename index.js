@@ -40,13 +40,14 @@ import { inspectCoexistence } from './src/coexist.js'
 import { buildView } from './src/fold.js'
 import { activity, originalPage, pointList, recentPoints, saveCheckpoint } from './src/history.js'
 import { CLEAR_REQUEST, MIN_GAIN, ModelRequests, heldUntil } from './src/model-request.js'
+import { Interviews, sinceLast } from './src/interview.js'
 import { IdleCurations } from './src/idle.js'
 import { environment } from './src/outline.js'
 import { TOO_SMALL, compactionThreshold, resolvePolicy } from './src/policy.js'
 import { Prices } from './src/price.js'
 import { RecordStore, summarizeRecord } from './src/records.js'
 import { CurationRemote, PACKAGE } from './src/remote.js'
-import { previewRestore, restoreMark, undoCuration } from './src/restore.js'
+import { previewRestore, restoreMark } from './src/restore.js'
 import { SAFETY_TOKENS, addUsage, runRound } from './src/room.js'
 import { headerAfterSwitch, isRouted, routeName } from './src/route.js'
 import { earlierNotes, isRemark } from './src/notes.js'
@@ -81,6 +82,7 @@ export const CurationConfig = z.object({
   model: z.string().default('').description('Model that curates; empty uses the conversation\'s own.'),
   subagents: z.boolean().default(false).description('Also curate subagent sessions automatically, when the conversation that started them is. They are usually short-lived and need no continuity.'),
   archive: z.boolean().default(true).description('Save the original of every curated range as a private file the agent can read back.'),
+  debug: z.boolean().default(false).description('Ask the model about each curation in the background and keep the last five rooms in memory for follow-up questions. Answers are saved in the records.'),
   protectTailTokens: natural().default(0).description('Additional recent tokens to keep verbatim, beyond the latest user message and unread tool results.'),
   segmentTokens: natural().default(24000).description('Long turns are split into index segments of about this size.'),
   minRoomRatio: z.number().min(0.02).max(0.5).default(0.08).description('When less than this share of the window would be left for the room, the largest nodes are shown folded.'),
@@ -284,9 +286,11 @@ export class SelfCurationEngine {
     this.headers = new Map()
     this.requests = new ModelRequests(this)
     this.idle = new IdleCurations(this)
+    this.interviews = new Interviews(this)
 
     ctx.effect(() => async () => {
       this.lifetime.abort(new Error('self-curation was unloaded'))
+      await this.interviews.configure()
       await within(PATIENCE, Promise.allSettled(this.active))
       // What still waits for the disk must not write over what comes next.
       if (this.recordStore !== undefined) this.recordStore.closed = true
@@ -304,6 +308,7 @@ export class SelfCurationEngine {
     // The plugin can be turned on while conversations are open.
     for (const agent of ctx.get('agents')?.list() ?? []) void this.finishing(this.adoptChoice(agent, 'resume'))
     ctx.on('loader/volatile-update', () => {
+      this.interviews.configure()
       this.emitChange('*')
       for (const agent of ctx.get('agents')?.list() ?? []) this.requests.attach(agent)
     })
@@ -1047,10 +1052,17 @@ export class SelfCurationEngine {
       rounds: [],
       usage: {},
     }
+    const indexes = this.interviews.indexes
+    let scene
+    if (indexes) {
+      const since = sinceLast(session, indexes)
+      if (since) record.since = since
+    }
     const save = async () => {
       record.durationMs = Date.now() - startedAt
       try {
         await this.records.save(record)
+        return true
       } catch (error) {
         this.ctx.logger.warn(`self-curation: could not save the record: ${errorText(error)}`)
       }
@@ -1106,6 +1118,8 @@ export class SelfCurationEngine {
           archiveSample: curation.archive ? this.archive.samplePath(session) : null,
           onProgress: progress => this.setProgress(sessionId, { ...progress, marks: applied + progress.marks, phase: 'curating' }),
         })
+        // There is something to ask about once the model has done something.
+        if (indexes && result.steps) scene = result.scene
         if (result.notes) record.notes = result.notes
         this.setProgress(sessionId, { phase: 'applying', marks: applied + result.plan.marks.length })
         const outcomes = await this.applyMarks(session, snapshot, result, { route, commandId: room.commandId, signal })
@@ -1176,7 +1190,10 @@ export class SelfCurationEngine {
     }
     record.outcome = outcome
     record.after ??= record.before
-    await save()
+    const saved = await save()
+    if (saved && scene && indexes === this.interviews.indexes && !this.storage.gone.has(sessionId) && !['cancelled', 'interrupted', 'nothing-curatable'].includes(outcome)) {
+      this.interviews.keep(record, scene, ['done', 'gave-up'].includes(outcome))
+    }
     const summary = summarizeRecord(record)
     this.ctx.logger.info(
       `self-curation: ${outcome} in ${summary.rounds} rounds / ${summary.steps} steps, `
@@ -1233,8 +1250,7 @@ export class SelfCurationEngine {
     for (const [index, { entry, ...update }] of updates.entries()) {
       const outcome = outcomes[entries.length + index]
       if (outcome.ok) {
-        // This is still the same passage, not a new mark. Keep its original archive and undo cost.
-        entry.initialSeq ??= entry.replacementSeq
+        // This is still the same passage, not a new mark. Keep its original archive.
         entry.replacementSeq = outcome.replacementSeq
         entry.summarySeq = outcome.summarySeq
         entry.notesChars = update.notesChars
@@ -1307,7 +1323,7 @@ export class SelfCurationEngine {
   async overview(sessionId, signal) {
     const curation = this.curation
     const base = { version: manifest.version, enabled: this.enabled, config: { ...curation }, dataDir: this.dataDir, storage: await this.storage.summary() }
-    if (sessionId === undefined) return { ...base, sessionId: null, recent: await this.records.recent(30) }
+    if (sessionId === undefined) return { ...base, sessionId: null, recent: this.interviews.summaries(await this.records.recent(30)) }
     const state = await this.records.state(sessionId)
     const { requested, note } = state
     const automatic = await this.isAutomatic(sessionId)
@@ -1331,7 +1347,7 @@ export class SelfCurationEngine {
       policy: null,
       tokens: null,
       coexist: { warnings: [] },
-      history: await this.records.history(sessionId, 30),
+      history: this.interviews.summaries(await this.records.history(sessionId, 30)),
       timeline: pointList(session),
     }
     const header = session?.requestHeader()
@@ -1381,17 +1397,20 @@ export class SelfCurationEngine {
         return this.overview(sessionId, signal)
       case 'history':
         return {
-          records: sessionId === undefined
+          records: this.interviews.summaries(sessionId === undefined
             ? await this.records.recent(request.limit ?? 50)
-            : await this.records.history(sessionId, request.limit ?? 50),
+            : await this.records.history(sessionId, request.limit ?? 50)),
         }
+      case 'ask':
+        void this.interviews.ask(request.id, request.question, 'person', sessionId)
+        return { accepted: true }
       case 'record':
         return this.recordOf(sessionId, request.id)
       case 'timeline': {
         const page = pointList(this.liveAgent(sessionId)?.session, request.offset)
         const ids = new Set(page.points.map(p => p.commandId))
         const history = await this.records.history(sessionId, request.offset + 30)
-        return { ...page, history: history.filter(r => ids.has(r.commandId)) }
+        return { ...page, history: this.interviews.summaries(history.filter(r => ids.has(r.commandId))) }
       }
       case 'checkpoint':
       case 'originals':
@@ -1431,11 +1450,8 @@ export class SelfCurationEngine {
         return this.archive.read(request.path)
       case 'restore-preview':
         return previewRestore({ ctx: this.ctx, engine: this, sessionId, record: await this.recordOf(sessionId, request.id), mark: request.mark })
-      case 'restore': {
-        const record = await this.recordOf(sessionId, request.id)
-        const input = { ctx: this.ctx, engine: this, sessionId, record }
-        return request.mark === undefined ? undoCuration(input) : restoreMark({ ...input, mark: request.mark })
-      }
+      case 'restore':
+        return restoreMark({ ctx: this.ctx, engine: this, sessionId, record: await this.recordOf(sessionId, request.id), mark: request.mark })
       case 'storage':
         return this.storage.usage()
       case 'storage-clear':

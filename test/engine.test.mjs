@@ -79,6 +79,20 @@ test('a range curated twice archives the original messages, not the earlier summ
   assert.doesNotMatch(archived, /第一轮的概括/)
 }))
 
+test('an earlier summary opens with nearly all that was said behind it, unless that is a lot', async () => {
+  for (const [turns, length] of [[8, 400], [24, 100]]) {
+    const host = await makeHost({ turns, script: [mark(summarize('S1', `S${turns - 2}`, '前面的概括')), DONE, cmd({ op: 'view', segments: ['S1'] }), DONE, DONE], curation: { segmentTokens: 1000 }, idle: true })
+    try {
+      await host.curate()
+      await host.curate()
+      const { text } = (await host.lastRecord()).rounds[0].transcript.find(({ role, text }) => role === 'results' && text.includes('view →'))
+      const said = text.split('\n').filter(line => /^ {2}seq \d+ .* user: /.test(line)).map(line => line.replace(/^.*? user: /, ''))
+      assert.ok(said.length >= 5, text.slice(0, 400))
+      for (const line of said) assert.ok(line.length > length * 0.9 && line.length <= length + 1, `${turns} turns: ${line.length}`)
+    } finally { await host.dispose() }
+  }
+})
+
 test('a model can confirm finishing above the automatic threshold without cutting anything', on({ script: [DONE, DONE] }, async (host) => {
   await host.step()
   const record = await host.lastRecord()
@@ -270,7 +284,7 @@ test('what comes next is said as it is: by hand only, a window that is too small
   const byHand = await opening({ idle: true, curation: { conversations: 'chosen', thresholdTokens: 0 } }, host => host.curate())
   assert.ok(byHand.includes(INSTRUCTION.why.manual))
   assert.match(byHand, like(INSTRUCTION.limits(undefined, ANY)))
-  assert.doesNotMatch(byHand, /by itself at/)
+  assert.doesNotMatch(byHand, /by itself (?:at|once)/)
   const smaller = await opening({ turns: 12, filler: 'x'.repeat(20_000), windows: { smaller: 50_000 }, curation: { thresholdTokens: 0 } }, host => host.step([], undefined, { provider: 'fake', model: 'smaller' }))
   assert.match(smaller, like(INSTRUCTION.fit('50k', ANY)))
   assert.doesNotMatch(smaller, /no size you have to reach/)

@@ -413,6 +413,13 @@ export function renderIndex(snapshot, folded = new Set()) {
 }
 
 /**
+ * An earlier summary that stands for a few messages opens with nearly all that was said in each of them. Reading the
+ * rest takes one more step, and every step reads the whole context again.
+ */
+const FEW_ROWS = 30
+const SAID_CHARS = 400
+
+/**
  * Node-level detail for one index range, for the `view` operation.
  * @param {Snapshot} snapshot - the snapshot.
  * @param {number} startIdx - first node index (inclusive).
@@ -453,6 +460,7 @@ export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
       const original = originalRange(snapshot.session, [node])
       const outline = []
       for (const { seq, message } of original) appendOutline(outline, seq, message)
+      const length = outline.length <= FEW_ROWS ? SAID_CHARS : 0
       let next = 0
       for (const row of outline) {
         const item = pointEntry(snapshot.session, row)
@@ -461,7 +469,8 @@ export function renderNodes(snapshot, startIdx, endIdx, folded = new Set()) {
         const from = next
         while (next < original.length && original[next].seq <= row.end) next++
         const facts = row.role === 'tool' ? factLine(factsFor(snapshot.session, original.slice(from, next))) : ''
-        lines.push(`  seq ${range} ${stamp(item.time)} ${item.label}: ${item.preview} ${facts}`.trimEnd())
+        const said = length && ['user', 'assistant'].includes(row.role) && original[from]?.seq === row.seq ? oneLine(blocksText(original[from].message.content), length) : item.preview
+        lines.push(`  seq ${range} ${stamp(item.time)} ${item.label}: ${said} ${facts}`.trimEnd())
       }
     }
   }

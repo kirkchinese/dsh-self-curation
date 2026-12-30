@@ -272,6 +272,7 @@ export class StorageKeeper {
       if (sessionId === undefined ? rooms.size : rooms.has(sessionId)) throw new Error('curation is already running in this session')
     }
     checkIdle()
+    this.engine.interviews?.forget(sessionId)
     return this.enqueue(async () => {
       const { files } = await this.scan({ cleanup: true, clearing: true })
       for (const file of files) {
@@ -305,6 +306,7 @@ export class StorageKeeper {
     const records = this.engine.records
     for (const id of sessionIds) {
       this.gone.add(id)
+      this.engine.interviews?.forget(id)
       this.engine.rooms.get(id)?.stop.abort(new Error('session deleted'))
     }
     const remove = async () => {

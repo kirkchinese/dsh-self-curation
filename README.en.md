@@ -12,7 +12,7 @@
 
 </div>
 
-A **context self-curation plugin** for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness). When a conversation is about to fill its context, the model you are talking to tidies up by itself: what matters stays word for word, the rest is summarized or dropped, and there is room to carry on. It comes with **checkpoints, originals on demand, undo and a visual panel**.
+A **context self-curation plugin** for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness). When a conversation is about to fill its context, the model you are talking to tidies up by itself: what matters stays word for word, the rest is summarized or dropped, and there is room to carry on. It comes with **checkpoints, originals on demand, passage restoration and a visual panel**.
 
 DSH's own compaction goes by age: older messages all become one summary. Self-curation goes by what matters for the work at hand. So **the conversation keeps its continuity** through several rounds, and in our evaluation **long tasks passed 100% of their checks, up from 92.5%**.
 
@@ -50,7 +50,7 @@ Across 15 tasks and 160 checks, self-curation passed all of them, the same as ne
 | 📝 **Carries its notes along** | It first writes down where things stand, what comes next and what was agreed. The notes stay in the new context word for word. With a long-term memory plugin, they also list what is worth writing there |
 | 🔍 **Originals on demand** | Summarized text is not gone. The model finds the original by keyword, checkpoint or message number, and can put it back during the next curation |
 | 💾 **Checkpoints** | Save one when a stretch of work is done. Later just say “look at checkpoint #2” |
-| ↩️ **Undo** | Take back a whole curation, or restore a single passage. You see the impact first |
+| ↩️ **Restore** | Restore a single passage. You see the impact first |
 | 👀 **Open to inspection** | The panel shows every change and the original text. While a request is waiting to start, you can edit the model's notes |
 | 🎚️ **A switch per conversation** | On everywhere, or only for a few long tasks |
 
@@ -64,7 +64,7 @@ Across 15 tasks and 160 checks, self-curation passed all of them, the same as ne
 | **When** | By usage, whether or not a piece of work is done | The model can pick the end of a piece of work; at the threshold too |
 | **What is left** | A summary, plus a short recent stretch or excerpts | Notes, summaries, exact quotes, and untouched originals |
 | **A detail the summary missed** | Needs a separate lookup | The model brings the original back by itself |
-| **When it went wrong** | No way back | Undo the curation, or restore one passage |
+| **When it went wrong** | No way back | Restore one passage |
 
 Designed for long-running work in one conversation: major refactors, extended debugging, long documents, plans that keep changing. If your conversations rarely use half of the window, you don't need it yet.
 
@@ -87,7 +87,7 @@ Refresh the page, and Curate appears next to the message box. DSH does not need 
 ## Three steps
 
 1. **Try it once.** Open a long conversation and select Curate → Try it now.
-2. **See what it did.** The panel shows every change and the original text. Not happy? Select Undo curation.
+2. **See what it did.** The panel shows every change and the original text. Not happy? Select Restore this passage.
 3. **Forget about it.** The model asks when the moment is right. If nothing has happened by the time the context is full enough, curation starts by itself.
 
 ![One row in the chat, and the panel on the right](docs/panel-en.png)

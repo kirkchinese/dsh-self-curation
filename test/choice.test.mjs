@@ -1,6 +1,6 @@
 /**
  * Which conversations are curated without being asked: the setting, what was
- * chosen for one of them, and what its forks, subagents and undone copies make of it.
+ * chosen for one of them, and what its forks and subagents make of it.
  */
 
 import { test } from 'node:test'
@@ -318,14 +318,13 @@ test('a disk that does not answer keeps DSH from neither opening a conversation 
   }
 })
 
-test('an undone copy goes on with the choice', on({ idle: true, script: [CUT], curation: { conversations: 'chosen' } }, async (host) => {
+test('restoring a passage keeps the current choice', on({ idle: true, script: [CUT], curation: { conversations: 'chosen' } }, async (host) => {
   await flip(host, true)
   await host.curate()
   const { id } = await host.lastRecord()
   await flip(host, false)
-  host.ctx.get('agents').createFromData = async () => {}
-  const { sessionId } = await host.engine.handleRequest({ action: 'restore', sessionId: 'session-real', id })
-  assert.notEqual(sessionId, 'session-real')
+  const { sessionId } = await host.engine.handleRequest({ action: 'restore', sessionId: 'session-real', id, mark: 0 })
+  assert.equal(sessionId, 'session-real')
   assert.equal((await host.engine.records.state(sessionId)).automatic, false)
 }))
 

@@ -10,6 +10,7 @@
  * | instruction | the last message of a curation call   | a curation starts                                 | the curation ends        |
  * | ROOM, PLAN  | results inside a curation             | after each reply                                  | the curation ends        |
  * | RESULT      | the message that replaces a range     | a curation is applied                             | the range is curated again |
+ * | DEBUG       | a question after curation             | debug mode is on                                  | the interview ends       |
  * | RECALL      | the result of recall_context          | the model called it                               | the next curation        |
  *
  * How they are written: someone who knows the job explains it to a colleague. Where the model stands, what the
@@ -144,7 +145,7 @@ export const INSTRUCTION = {
     idle: 'This curation started by itself, while the conversation was at rest.',
   },
   size: (total, fixed, window, incoming) => `The context holds about ${total} tokens of a window of ${window}. About ${fixed} of that can't be changed: the tool declarations, the system prompt${incoming ? ', the messages labelled [protected] below and the one that comes next' : ' and the messages labelled [protected] below'}.`,
-  limits: (auto, dsh, again) => `There's no size you have to reach${auto ? `, but ${again ? 'the next one starts' : 'a curation starts by itself'} at ${auto}, so the more you keep, the sooner you'll be back here` : ''}.${dsh ? ` DSH's own compaction starts at ${dsh} by its own count and would replace nearly everything with one summary, so it's worth staying well below that.` : ''}`,
+  limits: (auto, dsh, again) => `There's no size you have to reach${auto ? `, but ${again ? 'the next one starts' : 'a curation starts by itself'} once the context reaches about ${auto}, so the more you keep, the sooner you'll be back here` : ''}.${dsh ? ` DSH's own compaction starts at ${dsh} by its own count and would replace nearly everything with one summary, so it's worth staying well below that.` : ''}`,
   fit: (window, auto) => `This time there is a size to get below. The conversation goes on in a window of ${window}${auto ? `, where a curation starts by itself at ${auto}` : ''}, so what stays has to come to clearly less than that.`,
   wish: text => `The user asked for this curation, with these words: "${text}". What they ask for comes first, even where the notes say something else.`,
   again: (round, reason, applied, failed, before, now) => `This is round ${round}. The last round ended because ${reason}. Its marks have been applied (${applied}${failed ? `, while ${failed} could not be` : ''}), and the context went from ${before} to ${now}. Go on from here, or send done if it's good as it is.`,
@@ -178,7 +179,8 @@ Go by how far something is from what you're working on now, not by how old it is
 
 - **What you're in the middle of** stays word for word: the step you were taking when this interrupted you, and what it builds on. So does your last answer to the user, whatever it was about, because the reply to it may be just "yes, the second one". If nothing is under way, that last exchange is all that has to stay. Don't make up a next step.
 - **What you'll come back to**, because it's related or only paused, becomes a summary that quotes the lines that matter.
-- **What is over** becomes a sentence or two: what it was and how it came out. That keeps you from doing it twice, and it tells you that there is something to look up. If even that will never matter, drop it.
+- **What is over** becomes a sentence or two: what it was and how it came out. That keeps you from doing it twice, and it tells you that there is something to look up. If even that will never matter, drop it.${earlier ? `
+- **What you've come back to**, after an earlier curation shortened or dropped it, needs more than what is left of it. The originals are still in the log, so bring back what matters now, as quotes below what stands there now or in the notes.` : ''}
 
 Most of the space is usually in a few long tool results and attachments, so start with those. A file or a long-term memory can be read again, and of a long log it's often two lines that settled the question.${images ? " An image can't be read again, because only text comes back from the log. Write down what you need from it before you cut it." : ''}
 
@@ -199,7 +201,7 @@ Write in the language of the conversation, even though this text and its example
   drift: `Before you shorten an earlier summary, look at its original where it matters, because a summary of a summary drifts.`,
 
   steps: '## How to go about it',
-  lookUp: `Look for gaps. The next steps, or something the user wants done later, may rest on a thing that the context only points to, such as a result that an old summary mentions but doesn't state. Read it now with find or read, and put what you find into the notes. You know now that you need it; afterwards you may not. What you might need some day can wait, since it can still be looked up then.`,
+  lookUp: later => `Look for gaps. Has the work come back to something that an earlier summary stands for? Then open that summary with view before you write anything, even if it looks complete. It can't tell you what it left out, which may be a wish, an exception or a reason that you need now, and a search will hardly show it, because you can only search for what you know. The next steps, or something the user wants done later, may also rest on a thing that the context only points to, such as a result that is mentioned but not stated. Read it now with find or read, and put what you find into the notes. You know now that you need it; afterwards you may not.${later ? ' What you might need some day can wait, since it can still be looked up then.' : ''}`,
   noteStep: { write: 'Write the notes.', renew: 'Bring the notes up to date, if something in them has changed.', check: 'Go through the notes above, and send them anew if something is missing.', add: 'If something is missing from the notes above, send the addition.' },
   mark: `Mark what to summarize or drop, and send done. Whatever you don't mark stays word for word, so notes alone free no space.`,
   once: `If there is something to look up, ask for all of it in one reply, and write the notes and the marks once you've seen the results. Otherwise everything fits into a single reply.`,
@@ -216,7 +218,7 @@ Write in the language of the conversation, even though this text and its example
   byText: `Write each command on a line of its own as <curate>{…}</curate>, outside code blocks. Tools don't run during a curation.`,
   find: `searches what was taken out earlier and shows the lines that match, long ones shortened. Of what is still in the context it only says where it stands. | separates alternatives. What isn't found as written is looked for without punctuation and spaces, then as separate words on one line.`,
   read: `shows one original message; without lines, all of it.`,
-  view: `lists the messages in segments, and opens earlier summaries down to their originals.`,
+  view: `lists the messages in segments, and opens an earlier summary down to its originals: the beginning of everything that was said, and one line for each run of tools. read shows any of them in full.`,
   recall: `shows a checkpoint; without a number, the list of them.`,
   index: `shows the list of segments again.`,
   noteOp: `writes the notes.`,
@@ -227,9 +229,9 @@ Write in the language of the conversation, even though this text and its example
 
 Every action in mark names a range and says what becomes of it. Each of them succeeds or fails by itself. The range is a segment, with to_segment for several in a row, or everything from from_seq to to_seq, which don't have to be messages themselves.
 
-- summarize puts your text in its place. If that isn't shorter than the original, the range stays as it was, and done doesn't wait for it.
+- summarize puts your text and its quotes in its place. They have to be shorter than the range. If they aren't, the range stays as it was, and done doesn't wait for it. A range with an earlier summary in it is measured by the originals behind that summary, so it may grow again.
 - drop removes it. text says in a few words what was there.
-- add puts text below one earlier summary.
+- add leaves an earlier summary as it is and puts your text below it. The range is that one summary.
 - keep takes back every mark that touches the range.
 
 A new mark takes the place of any earlier one it touches, as a whole, so don't mark part of a range again.
@@ -325,7 +327,7 @@ function commandList(useTool) {
 export function instruction(d) {
   const t = INSTRUCTION
   const [notes, noteStep] = d.fixed ? [t.fixedNotes(d.earlier), t.noteStep.add] : d.notes ? [t.keepNotes(d.earlier, d.asOf), t.noteStep.check] : d.earlier ? [t.renewNotes(d.earlier.time, d.earlier.seq), t.noteStep.renew] : [t.writeNotes, t.noteStep.write]
-  const steps = [d.removed && t.lookUp, noteStep, t.mark].filter(Boolean).map((text, index) => `${index + 1}. ${text}`)
+  const steps = [d.removed && t.lookUp(d.originals !== 'log'), noteStep, t.mark].filter(Boolean).map((text, index) => `${index + 1}. ${text}`)
   const auto = d.auto && fmtCompact(d.auto)
   const own = d.trigger === 'pressure' || d.trigger === 'idle'
   const why = t.why[d.trigger === 'model' && d.led === false ? 'other' : d.trigger]
@@ -501,6 +503,25 @@ export const FACTS = {
 
 export const FOLD = {
   marker: (seq, size, n) => `\n…[folded] seq ${seq} is about ${size} tokens; ${n} characters in the middle are left out here. Read them in parts with {"op":"read","seq":${seq}}.…\n`,
+}
+
+/** Debug mode: what the model that has just curated is asked. The first question comes with the opening, later ones as they are. */
+export const DEBUG = {
+  opening: question => `The curation is over, and this is no part of it any more. The user has turned on debug mode, because they or the people who work on this tool would like to know how it went, and you are the only one who has just done it from the inside.
+
+Your answer is kept with the record of this curation, where they can read it. It isn't added to the conversation, which goes on without waiting for it, and it changes nothing about the curation. So be as blunt as it takes. One sentence that misled you is worth more than hearing that everything was clear, and if nothing was in your way, just say so. Go by what happened in this round, not by what might bother somebody. Commands don't work any more, so answer in words, in the language of the conversation.
+
+${question}`,
+  questions: since => [
+    'A few lines for each of these are enough:',
+    '',
+    '1. Was there a sentence in the instruction that you had to read twice, that didn\'t match what you saw, or that you obeyed without seeing the point? Quote it.',
+    '2. What did you look up, and did you get what you were after? Did anything fail, or come out differently from what you expected?',
+    '3. What were you least sure about keeping, shortening or dropping, and what would have settled it?',
+    '4. Was there something you wanted to do and found no way to?',
+    ...(since ? [`5. This conversation had been curated before, at ${since.at}. In the ${some(since.steps, 'step')} since then, there were ${some(since.recalls, 'look-up')} in the originals${since.again.length ? `, and ${some(since.again.length, 'file')} already read before it ${since.again.length === 1 ? 'was' : 'were'} read again (${since.again.slice(0, 5).join(', ')}${since.again.length > 5 ? ', …' : ''})` : ''}. Working with what that one left, did you miss anything, find anything wrong, or have to find something out again?`] : []),
+  ].join('\n'),
+  noTools: 'The curation is over, so this did nothing. Answer in words.',
 }
 
 // ------------------------------------------------------ recall and archives

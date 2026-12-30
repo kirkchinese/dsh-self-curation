@@ -19,12 +19,13 @@ export const REMOTE_NAMESPACE = 'selfCuration'
 const sessionId = z.string().min(1).max(300)
 const recordId = z.string().min(1).max(100)
 /** Position of a mark in its curation, counting the applied marks of all rounds. */
-const markIndex = z.number().int().min(0).optional()
+const markIndex = z.number().int().min(0)
 
 export const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('overview'), sessionId: sessionId.optional() }),
   z.object({ action: z.literal('history'), sessionId: sessionId.optional(), limit: z.number().int().min(1).max(500).optional() }),
   z.object({ action: z.literal('record'), sessionId, id: recordId }),
+  z.object({ action: z.literal('ask'), sessionId, id: recordId, question: z.string().trim().min(1).max(4000) }),
   z.object({ action: z.literal('save'), sessionId, title: z.string().trim().min(1).max(80), notes: z.string().max(NOTES_LIMIT).optional() }),
   z.object({ action: z.literal('timeline'), sessionId, offset: z.number().int().nonnegative() }),
   z.object({ action: z.literal('checkpoint'), sessionId, number: z.number().int().positive() }),

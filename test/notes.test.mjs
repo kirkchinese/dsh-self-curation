@@ -32,12 +32,11 @@ const on = (script, body, options = {}) => async t => {
 const first = reply(notes(OLD), mark({ action: 'summarize', segment: 'S1', text: `FIRST-SUMMARY ${'细节'.repeat(80)}` }), DONE)
 const request = (h, id, target) => h.engine.handleRequest({ action: 'restore', sessionId: h.session.id, id, mark: target })
 
-test('new notes take the place of the last ones, wherever the new marks are; undo brings the old ones back', on([first, reply(notes(NEW), mark(drop('S3')), DONE)], async h => {
+test('new notes take the place of the last ones, wherever the new marks are', on([first, reply(notes(NEW), mark(drop('S3')), DONE)], async h => {
   await h.curate()
   const [earlier] = await h.history()
   const { time, seq } = prior(h)
   h.addTurn(9)
-  const before = h.messages()
   await h.curate()
   const instruction = lastText(h.model.calls[1])
   assert.ok(instruction.includes(INSTRUCTION.renewNotes(time, seq)))
@@ -53,9 +52,6 @@ test('new notes take the place of the last ones, wherever the new marks are; und
   assert.equal(activity(h.session).points.at(-1).notes, NEW)
   // The earlier passage carries the present notes now, so it cannot be restored on its own.
   assert.equal((await h.engine.handleRequest({ action: 'restore-preview', sessionId: h.session.id, id: earlier.id, mark: 0 })).reason, 'superseded')
-  const { sessionId } = await request(h, record.id)
-  const child = h.agents.get(sessionId).session
-  assert.deepEqual(child.surface.nodes.map(seq => child.deriveEventMessage(child.eventAt(seq))), before)
 }))
 
 for (const [name, action] of [['left alone', drop('S3')], ['summarized', { action: 'summarize', segment: 'S1', text: 'SECOND-SUMMARY' }], ['added to', { action: 'add', segment: 'S1', text: 'ADDED' }]]) {
@@ -90,9 +86,8 @@ test('notes of a request replace those of the last curation without another word
   assert.equal(count(h, 'NOTES-NEW'), 1)
 }, { curation: { thresholdTokens: 1000, retryGrowthTokens: 0, requestRatio: '0' } }))
 
-test('the notes can be renewed alone; the row says so and it can be undone', on([first, reply(notes(NEW), DONE), DONE], async h => {
+test('the notes can be renewed alone; the row says so', on([first, reply(notes(NEW), DONE), DONE], async h => {
   await h.curate()
-  const before = h.messages()
   await h.curate()
   assert.equal(h.events('command/done').findLast(event => event.data.commandId.startsWith('curate-')).data.text, '要点已更新，其余没有改动。')
   assert.match(lastText(h.model.calls[2]), like(ROOM.doneEmpty(ANY, true)))
@@ -101,10 +96,7 @@ test('the notes can be renewed alone; the row says so and it can be undone', on(
   assert.equal(count(h, 'FIRST-SUMMARY'), 1)
   const [summary] = await h.history()
   assert.equal(summary.notesChanged, true)
-  assert.equal((await h.engine.handleRequest({ action: 'restore-preview', sessionId: h.session.id, id: summary.id })).possible, true)
-  const { sessionId } = await request(h, summary.id)
-  const child = h.agents.get(sessionId).session
-  assert.deepEqual(child.surface.nodes.map(seq => child.deriveEventMessage(child.eventAt(seq))), before)
+  assert.equal((await h.engine.handleRequest({ action: 'restore-preview', sessionId: h.session.id, id: summary.id, mark: 0 })).reason, 'missing')
 }))
 
 for (const [outcome, ending, said] of [
@@ -146,7 +138,6 @@ test('several notes from before rc.5 become one, also when rounds follow each ot
   legacy(1, [a, b], 'NOTES-1 最早的要点')
   legacy(2, [c, d], 'NOTES-2 后来的要点')
   assert.equal(blocks(h), 2)
-  const before = h.messages()
   const snapshot = buildSnapshot(session, h.engine.sizeUp(session, session.requestHeader()), h.engine.curation, { window: 1000000 })
   assert.match(renderIndex(snapshot), new RegExp(`${like(INDEX.quote('LEGACY-1')).source}[^]*${like(INDEX.quote('LEGACY-2')).source}`), 'the index quotes the summary, not outdated notes')
   await h.curate()
@@ -158,9 +149,6 @@ test('several notes from before rc.5 become one, also when rounds follow each ot
   // Outdated notes leave with the first change; later rounds have nothing left to do about them.
   assert.equal((await h.lastRecord()).rounds[0].notesMoved.length, 2)
   assert.equal((await h.lastRecord()).rounds[1].notesMoved, undefined)
-  // Undone, the conversation is as it was, with both.
-  const { child } = await undo(h, (await h.lastRecord()).id)
-  assert.deepEqual(child.surface.nodes.map(seq => child.deriveEventMessage(child.eventAt(seq))), before)
 }, { curation: { maxSteps: 1 } }))
 
 test('nothing is touched when a curation ends without marks or new notes', on([first, DONE, DONE], async h => {
@@ -188,48 +176,42 @@ const THIRD = 'NOTES-THIRD 当前焦点：核对；前两次的事都已结束�
 const sum = (segment, text, length = 60) => ({ action: 'summarize', segment, text: `${text} ${'细节'.repeat(length)}` })
 const inS2 = reply(notes(OLD), mark(sum('S2', 'FIRST-SUMMARY')), DONE)
 const again = reply(notes(NEW), mark(sum('S2', 'SECOND-SUMMARY', 30)), DONE)
-const undo = async (h, id) => {
-  const preview = await h.engine.handleRequest({ action: 'restore-preview', sessionId: h.session.id, id })
-  const child = h.agents.get((await request(h, id)).sessionId).session
-  return { preview, child, texts: child.surface.nodes.map(seq => child.deriveEventMessage(child.eventAt(seq)).content.map(b => b.text ?? '').join('\n')) }
-}
 const oneSet = (texts, expected, where) => {
   const found = texts.map(text => notesIn(text)).filter(Boolean)
   assert.deepEqual(found.map(item => item.text), [expected])
   assert.match(texts.find(text => notesIn(text)), where)
 }
 
-for (const [name, last, ids, expected] of [
-  ['its place is covered again', reply(notes(THIRD), mark(drop('S1'), sum('S2', 'THIRD-SUMMARY', 10)), DONE), [1], [/Dropped \| seq 3–6/]],
-  ['it was renewed in place', reply(notes(THIRD), mark(drop('S1')), DONE), [1, 2], [/FIRST-SUMMARY/, /Dropped \| seq 3–6/]],
-  ['the other mark stands after it', reply(notes(THIRD), mark(drop('S4')), DONE), [1], [/FIRST-SUMMARY/]],
+for (const [name, last] of [
+  ['its place is covered again', reply(notes(THIRD), mark(drop('S1'), sum('S2', 'THIRD-SUMMARY', 10)), DONE)],
+  ['it was renewed in place', reply(notes(THIRD), mark(drop('S1')), DONE)],
+  ['the other mark stands after it', reply(notes(THIRD), mark(drop('S4')), DONE)],
 ]) {
-  test(`undoing an earlier curation leaves one set of notes, the latest: ${name}`, on([inS2, again, last], async h => {
+  test(`restoring a passage leaves one set of notes, the latest: ${name}`, on([inS2, again, last], async h => {
     for (let i = 0; i < 3; i++) await h.curate()
-    const history = await h.history()
-    for (const [i, id] of ids.entries()) {
-      const { child, texts, preview } = await undo(h, history[id].id)
-      oneSet(texts, THIRD, expected[i])
-      // What the log shows for a replacement says the same as the message.
-      for (const event of child.surface.nodes.map(seq => child.eventAt(seq)).filter(event => event.data.source?.kind === 'compact-checkpoint')) {
-        assert.ok(event.data.content[0].text.includes(child.eventAt(event.seq - 1).data.summary[0].text.replace(LABELS.footer, '')))
-      }
-      const size = h.engine.sizeUp(child, child.requestHeader())
-      assert.equal(preview.tokensAfter, size.totalTokens)
-      // The first message that is not as it was before the curation, and all that follows it, are read again.
-      const changed = texts.findIndex(text => /Dropped \| seq 3–6|NOTES-THIRD/.test(text))
-      assert.equal(preview.rereadTokens, size.nodes.slice(changed).reduce((sum, { tokens }) => sum + tokens, 0))
-      assert.equal(blocks(h), 1, 'the conversation itself is as it was')
+    const { id } = await h.lastRecord()
+    const preview = await h.engine.handleRequest({ action: 'restore-preview', sessionId: h.session.id, id, mark: 0 })
+    assert.equal((await request(h, id, 0)).sessionId, h.session.id)
+    oneSet(texts(h), THIRD, /ORIGINAL-1|SECOND-SUMMARY/)
+    const size = h.engine.sizeUp(h.session, h.session.requestHeader())
+    assert.equal(preview.tokensAfter, size.totalTokens)
+    const changed = texts(h).findIndex(text => text.startsWith(RESULT.restored))
+    assert.ok(changed > 0)
+    assert.equal(preview.rereadTokens, size.nodes.slice(changed).reduce((sum, n) => sum + n.tokens, 0))
+    for (const seq of h.session.surface.nodes) {
+      const event = h.session.eventAt(seq)
+      if (event.data.source?.kind !== 'compact-checkpoint' || event.data.content[0].text.startsWith(RESULT.restored)) continue
+      assert.ok(event.data.content[0].text.includes(h.session.eventAt(seq - 1).data.summary[0].text.replace(LABELS.footer, '')))
     }
   }))
 }
 
-test('undoing a curation also takes back its notes that a later one kept and moved', on([inS2, again, reply(mark(drop('S1'), sum('S2', 'THIRD-SUMMARY', 10)), DONE)], async h => {
+test('a restored passage retains the notes moved to it', on([inS2, again, reply(mark(drop('S1'), sum('S2', 'THIRD-SUMMARY', 10)), DONE)], async h => {
   for (let i = 0; i < 3; i++) await h.curate()
   assert.match(texts(h)[1], /NOTES-NEW[^]*Dropped \| seq 3–6/)
-  const { texts: after } = await undo(h, (await h.history())[1].id)
-  oneSet(after, OLD, /FIRST-SUMMARY/)
-  assert.ok(after.some(text => /Dropped \| seq 3–6/.test(text)), 'the later mark stays')
+  await request(h, (await h.lastRecord()).id, 0)
+  oneSet(texts(h), NEW, /ORIGINAL-1/)
+  assert.equal(count(h, 'THIRD-SUMMARY'), 1)
 }))
 
 for (const [name, second] of [
@@ -289,7 +271,7 @@ test('restoring a passage with outdated notes of an earlier version leaves them 
   assert.equal(count(h, 'NOTES-NEW'), 1)
 }))
 
-test('a curation that writes the same notes again after others is not undone with the first', on([
+test('notes written again after others survive a passage restore', on([
   inS2,
   reply(notes(NEW), mark(sum('S4', 'SECOND-SUMMARY', 30)), DONE),
   reply(notes(THIRD), mark(sum('S2', 'THIRD-SUMMARY', 10), sum('S4', 'THIRD-SUMMARY', 10)), DONE),
@@ -297,8 +279,8 @@ test('a curation that writes the same notes again after others is not undone wit
 ], async h => {
   for (let i = 0; i < 4; i++) await h.curate()
   assert.equal(count(h, 'NOTES-NEW'), 1)
-  const { texts: after } = await undo(h, (await h.history())[2].id)
-  oneSet(after, NEW, /FIRST-SUMMARY|Dropped \| seq/)
+  await request(h, (await h.lastRecord()).id, 0)
+  oneSet(texts(h), NEW, /THIRD-SUMMARY|ORIGINAL-6/)
 }))
 
 test('a request that only remarks on the notes leaves them and is listed with the checkpoints', on([reply(notes(`${OLD}${'补充。'.repeat(60)}`), mark({ action: 'summarize', segment: 'S1', text: 'X' }), DONE), reply(mark(drop('S3')), DONE)], async h => {

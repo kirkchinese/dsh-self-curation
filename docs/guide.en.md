@@ -14,7 +14,7 @@ Needs DSH 0.3 (from 0.3.0-rc.4) or 0.4 (from 0.4.0-rc.1). In Plugins → Add plu
 dsh plugin --profile web add github:kirkchinese/dsh-self-curation
 ```
 
-To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.8`.
+To stay on one version, add its tag, for example `github:kirkchinese/dsh-self-curation#v1.0.0-rc.9`.
 
 The first installation needs no restart. Refresh the page, and Curate appears next to the message box.
 
@@ -32,9 +32,10 @@ DSH's own compaction stays available. It takes over when a curation did not work
 - **To save progress**, select Save checkpoint, enter a title and optional notes, or type `/curate save API review`. Later, just ask the model to “look at checkpoint #2.” The model can save checkpoints too. Saving alone does not start a curation.
 - **When the model asks to curate**, it normally finishes answering first. You can read and edit its notes in the panel, or select Cancel curation, or type `/curate stop`. If you cancel, or the conditions are not met, the notes stay in the checkpoint. Notes you edited are saved as another checkpoint, marked “(edited)”.
 - **To see what changed**, open the timeline in the panel. Expand a checkpoint or curation to read notes, changed files, test summaries, original text, and how much space the curation itself took. Each curation takes one row in the chat.
-- **To go back**, Undo curation opens a new conversation with the originals, their roles and everything said since; the old one stays as it is. Later changes that depend on this curation are undone with it. Restore this passage puts one original back into this conversation, as a user message. Both tell you first what will happen and how many tokens it takes.
+- **Restore this passage** shows the estimated token cost before putting the original back into this conversation as a single user message.
 - **While it curates** you can keep typing; your message waits and is answered afterwards. You can stop at any time and keep what is already done.
 - **To curate only some conversations**, use the switch at the top of the panel, or type `/curate on` and `/curate off`. A conversation that is off is left to DSH's own compaction when it fills up, and you can still curate it yourself. Forks start out the way the original was, and then go their own way.
+- **Conversations outside the main area**, such as the topics of [Citer](https://github.com/kirkchinese/CiteCiter), have their own Curate button next to their message box. It opens a small window with the switch, the usage and the records of that topic, separate from the main conversation.
 
 To opt in conversation by conversation instead, set Curate automatically to Only the ones I turn on.
 
@@ -45,6 +46,9 @@ It can judge wrong, but the originals are still in the session log. With `recall
 
 **What does it cost, and how long does it take?**
 The model reads the context while curating. It can use the cache when the model and the start of the request are unchanged and the cache is still alive. Because a curation changes earlier messages, the next request rereads what remains. In our tests a curation took 10 to 30 seconds on average, depending on the test; the one that looked up originals took 74. Real conversations take longer: the author's own seven curations, at 570K to 650K tokens each, took one to five minutes with Claude Opus 5.6 and GPT-6.3.
+
+**Does it save tokens to curate later?**
+By our estimate it takes more. Every step rereads the whole context, so the larger it is, the more each step reads. We worked it out from 13 of the author's long conversations (33,000 steps), assuming that a curation writes 10K tokens and leaves 80K: when it starts at about 840K instead of 650K, there are a quarter fewer curations, but a quarter more tokens are read. With cached input at a tenth of the input price, cache writes at 1.25 times and output at five times, that comes to about 20% more in all. What you get for it is that details stay longer, the work is interrupted less often, and the model has more chances to pick the moment itself. To spend less with a large window, set “Most space to keep for curation” to Unlimited, and lower the percentage above it if that isn't enough.
 
 **Why can't the model ask right after I enable it?**
 Adding a tool to an existing conversation can force a full reread, so the plugin waits for a moment when that happens anyway: after a curation or compaction while idle, or when a new turn starts after more than 70 minutes of inactivity. Background jobs and subagents may extend the wait. Automatic curation works in the meantime. With automatic curation and model requests on, new conversations have both tools, `curate_context` and `recall_context`, from the start.
@@ -81,6 +85,24 @@ Select Change settings at the bottom of the panel, then Self-curation under Comp
 | Curation model | the conversation's own | Another model cannot use the conversation's cache |
 
 When the model has asked, the plugin checks again at the end of the turn. Curation starts if the context has reached the request line, has grown by at least 32K tokens since the last curation (configurable), and at least 10% of it can be curated. To interrupt a turn, 20% must be available, at least 16 steps must have passed since the last curation or compaction, and no subagent or background job started in this turn may be running; otherwise the request waits for the end of the turn. Automatic curation also needs at least 10%. None of these limits apply when you curate by hand.
+
+## Debug mode
+
+If you want to know what the model thinks of the curation, ask it. Turn on “Debug mode” under Advanced in the settings. After each curation the plugin then asks the model that has just done it, in the background: what was hard to follow, what it looked up and whether it found it, what it was least sure about, what it wanted to do and couldn't, and, if the conversation had been curated before, whether that curation had left enough. The conversation doesn't wait for this. Open the curation to read the answers and to ask more.
+
+- It answers with everything it had in front of it during the curation, so each question rereads all of that. It costs much less right afterwards, while the cache is alive.
+- The latest five curations of all conversations together can be asked, until DSH restarts or debug mode is turned off. What was asked and answered stays in the records.
+- Another AI can ask as well, and gets the answer from one command:
+
+```sh
+cd "${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@kirkchinese/dsh-self-curation"
+node scripts/debug.mjs list                    # recent curations; those marked open can be asked
+node scripts/debug.mjs show latest             # what it thought, sent and got in each step, in short, and what that cost
+node scripts/debug.mjs show latest --step 3    # step 3 in full
+node scripts/debug.mjs ask latest "question"   # asks the latest open one, and returns once there is an answer
+```
+
+`list` and `show` only read the records and work without debug mode.
 
 ## How it works
 
@@ -149,8 +171,8 @@ Take these numbers with care:
 - Recall searches only text from this conversation, not images. In older conversations without the recall tool, the replacement text gives the archive path if a copy was saved.
 - When a curation starts right after an answer, a message you send at that moment is answered once it is done. You can stop the curation.
 - Incoming messages count toward usage but cannot be curated until the step after they arrive.
-- A restored passage comes back as one user message that says who said what. If it has been curated again since, undo the later curation first. Undo the whole curation to get the original roles back.
-- A conversation forked from another cannot undo curations from before the fork. Do that in the original one.
+- The restored message says who said what. If a passage has been curated again, you cannot restore it from the earlier record.
+- To pick up where you left off before a curation, use DSH to fork from an earlier message.
 - The sizes before and after a curation are estimates until the next request. They are rougher for a model that has not answered before.
 
 ## Where data is kept

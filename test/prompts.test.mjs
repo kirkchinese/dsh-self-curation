@@ -72,10 +72,10 @@ test('the instruction says what is the case, and nothing that is not', () => {
     'the model asked': [{}, [t.why.model, t.limits('840k')], [t.why.manual, t.why.pressure, t.why.idle]],
     'full': [{ trigger: 'pressure', total: 846000 }, [t.why.pressure, t.limits('840k', false, true)], [t.why.model, t.limits('840k')]],
     'at rest': [{ trigger: 'idle' }, [t.why.idle, t.limits('840k', false, true)], [t.why.model]],
-    'only by hand': [{ trigger: 'manual', auto: undefined }, [t.limits()], ['by itself at']],
-    'only by hand, with DSH behind it': [{ trigger: 'manual', auto: undefined, dsh: 900000 }, [t.limits(undefined, '900k')], ['by itself at']],
+    'only by hand': [{ trigger: 'manual', auto: undefined }, [t.limits()], ['starts by itself']],
+    'only by hand, with DSH behind it': [{ trigger: 'manual', auto: undefined, dsh: 900000 }, [t.limits(undefined, '900k')], ['starts by itself']],
     'too large for the next window': [{ fit: 200000 }, [t.fit('200k', '840k')], ['no size you have to reach']],
-    'too large for it, and only by hand': [{ fit: 200000, auto: undefined }, [t.fit('200k')], ['by itself at']],
+    'too large for it, and only by hand': [{ fit: 200000, auto: undefined }, [t.fit('200k')], ['starts by itself']],
     'another model asked': [{ led: false }, [t.why.other], [t.why.model]],
     'another model leads, but nobody asked': [{ trigger: 'pressure', led: false }, [t.why.pressure], [t.why.other]],
     'images among it': [{ images: true }, [t.keep(false, true)], [t.keep(false)]],
@@ -96,8 +96,9 @@ test('the instruction says what is the case, and nothing that is not', () => {
     'edited, with older ones': [{ notes: 'NEW-NOTES', earlier, fixed: true }, [t.fixedNotes(earlier), t.noteStep.add], [t.keepNotes(earlier)]],
     'checkpoints': [{ points: '#1 POINT' }, [t.points('#1 POINT')], []],
     'a long-term memory': [{ memory: true }, [t.memory], []],
-    'nothing was taken out before': [{}, [`2. ${t.mark}`], [t.lookUp, t.drift, 'earlier curations']],
-    'something was': [{ removed: true }, [`1. ${t.lookUp}`, `3. ${t.mark}`, t.drift, t.keep(true)], [t.keep(false)]],
+    'nothing was taken out before': [{}, [`2. ${t.mark}`], ['Look for gaps', t.drift, 'earlier curations']],
+    'something was': [{ removed: true }, [`1. ${t.lookUp(true)}`, `3. ${t.mark}`, t.drift, t.keep(true)], [t.keep(false)]],
+    'something was, and nothing can be read afterwards': [{ removed: true, originals: 'log' }, [`1. ${t.lookUp(false)}`, t.unarchived], ['looked up then']],
     'originals as files': [{ originals: 'archive' }, [t.archived], [t.recallable]],
     'originals out of reach': [{ originals: 'log' }, [t.unarchived], [t.recallable]],
     'the round ends when it is full': [{ returnOnFull: true }, [t.workspace(true)], [t.workspace(false)]],
@@ -128,12 +129,14 @@ test('a text with a choice in it says what the choice is about', () => {
   says(t.keepNotes(undefined, '12-28 22:50'), /at 12-28 22:50, so they don't know what has happened since/, t.keepNotes())
   says(t.fixedNotes(earlier), /\(12-28 21:15, at the beginning of seq 40\).*would be gone/, t.fixedNotes())
   says(t.keep(true), /summaries from earlier curations/, t.keep(false))
+  says(t.keep(true), /^- \*\*What you've come back to\*\*.* originals are still in the log/m, t.keep(false))
   says(t.keep(false, true), /image/, t.keep(false))
   says(t.size('5k', '1k', '1M', true), /the one that comes next/, t.size('5k', '1k', '1M', false))
-  says(t.limits('840k'), /at 840k/, t.limits())
+  says(t.limits('840k'), /once the context reaches about 840k/, t.limits())
   says(t.limits('840k', false, true), /the next one/, t.limits('840k'))
   says(t.limits('840k', '900k'), /DSH's own compaction starts at 900k/, t.limits('840k'))
   says(t.fit('200k', '130k'), /at 130k/, t.fit('200k'))
+  says(t.lookUp(true), /can wait, since it can still be looked up then\.$/, t.lookUp(false))
   says(t.workspace(true), /the conversation goes on with the marks/, t.workspace(false))
   says(RESULT.frame(true, false), /^You wrote this/, RESULT.frame(false, false))
   says(RESULT.frame(false, false), /^The model that curated/, RESULT.frame(true, false))

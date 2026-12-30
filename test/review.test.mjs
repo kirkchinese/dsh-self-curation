@@ -41,7 +41,6 @@ for (const [scenario, action] of [['no new mark', null], ['later mark', drop('S3
   test(`only final notes survive across rounds: ${scenario}`, on({
     curation: { maxSteps: 1 }, script: [reply(notes(A), mark(base)), reply(notes(B), ...(action ? [mark(action)] : []), DONE)],
   }, async h => {
-    const before = h.messages()
     await h.curate()
     const record = await h.lastRecord()
     assert.equal(record.outcome, 'done')
@@ -58,11 +57,8 @@ for (const [scenario, action] of [['no new mark', null], ['later mark', drop('S3
     assert.match(recall(h.session, { seq: item.replacementSeq }), /ORIGINAL-1/)
     if (scenario !== 'covered') assert.ok(all(h).includes('BODY-KEEP'))
     if (scenario === 'supplement') assert.ok(all(h).includes('补充说明'))
-    const request = mark => h.engine.handleRequest({ action: 'restore', sessionId: h.session.id, id: record.id, mark })
-    const { sessionId } = await request()
-    const child = h.agents.get(sessionId).session
-    assert.deepEqual(child.surface.nodes.map(seq => child.deriveEventMessage(child.eventAt(seq))), before)
-    await request(carrier)
+    const result = await h.engine.handleRequest({ action: 'restore', sessionId: h.session.id, id: record.id, mark: carrier })
+    assert.equal(result.sessionId, h.session.id)
     assert.equal(all(h).split(B).length, 2)
     assert.doesNotMatch(all(h), /NOTES-A|BODY-KEEP/)
     assert.match(all(h), /ORIGINAL-1/)

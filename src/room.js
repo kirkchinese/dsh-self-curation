@@ -109,7 +109,7 @@ function promptTokensOf(usage) {
  * @param {string} text - message text.
  * @returns {{ role: 'user', content: { type: 'text', text: string }[] }} the input.
  */
-function userInput(text) {
+export function userInput(text) {
   return Object.freeze({ role: 'user', content: Object.freeze([Object.freeze({ type: 'text', text })]) })
 }
 
@@ -296,7 +296,20 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
   /** @type {number | undefined} */
   let forcedCap
 
-  const finish = (end, error) => ({ plan, notes: plan.newNotes, committed: plan.committed, end, steps, restarts, transcript, usage, window: windowSize, initialRoom, instructionTokens, spaceUsed, ...(error === undefined ? {} : { error }) })
+  const options = {
+    provider: route.provider,
+    model: route.model,
+    ...(sameRoute && header.config.reasoningEffort !== undefined ? { reasoningEffort: header.config.reasoningEffort } : {}),
+    ...(tools === undefined ? {} : { tools }),
+    toolHistory: session.toolHistory(),
+    sessionId: session.id,
+    purpose: ROOM_PURPOSE,
+    maxTokens: config.maxOutputTokens,
+  }
+  const messages = () => [...view.replayMessages, ...conversation]
+  /** The next request, as far as it goes: the space that is left also limits what can still be said. */
+  const scene = () => ({ ...options, messages: messages(), maxTokens: Math.max(1024, Math.min(config.maxOutputTokens, windowSize - promptEstimate - SAFETY_TOKENS)) })
+  const finish = (end, error) => ({ scene: scene(), plan, notes: plan.newNotes, committed: plan.committed, end, steps, restarts, transcript, usage, window: windowSize, initialRoom, instructionTokens, spaceUsed, ...(error === undefined ? {} : { error }) })
 
   /** Clear the scratch exchanges and resume from the base plus the current plan. */
   const restart = (reason) => {
@@ -331,19 +344,8 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
     onProgress?.({ round, step: steps, used: promptEstimate, window: windowSize, marks: plan.marks.length, projected: plan.projectedTotal() })
 
     const assembler = new BlockAssembler()
-    const options = {
-      provider: route.provider,
-      model: route.model,
-      ...(sameRoute && header.config.reasoningEffort !== undefined ? { reasoningEffort: header.config.reasoningEffort } : {}),
-      messages: [...view.replayMessages, ...conversation],
-      ...(tools === undefined ? {} : { tools }),
-      toolHistory: session.toolHistory(),
-      maxTokens,
-      sessionId: session.id,
-      purpose: ROOM_PURPOSE,
-      signal: requestSignal,
-    }
-    for await (const chunk of ctx.llm.stream(options)) assembler.push(chunk)
+    const started = Date.now()
+    for await (const chunk of ctx.llm.stream({ ...options, messages: messages(), maxTokens, signal: requestSignal })) assembler.push(chunk)
     const end = assembler.finish
 
     if (end.kind === 'error' && end.failure?.code === CONTEXT_WINDOW_EXCEEDED_CODE) {
@@ -376,6 +378,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
     const commands = groups.flatMap(group => group.commands)
     transcript.push({
       role: 'assistant',
+      durationMs: Date.now() - started,
       step: steps,
       finish: end.kind,
       maxTokens,
@@ -455,7 +458,9 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
       transcript.push({ role: 'tool', step: steps, callId: call.id, text: response, isError })
       nextEstimate += textTokens(response) + 16
     }
+    promptEstimate = nextEstimate
     if (plan.committed) {
+      if (lines.length) conversation.push(userInput(lines.join('\n\n')))
       transcript.push({ role: 'results', step: steps, text: lines.join('\n\n') })
       break
     }
@@ -468,7 +473,9 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
     // spend every step and round on a context this large.
     idleSteps = learned || plan.revision !== revision ? 0 : idleSteps + 1
     if (idleSteps >= MAX_IDLE_STEPS) {
-      transcript.push({ role: 'results', step: steps, text: [...lines, ...notices].join('\n\n') })
+      const text = [...lines, ...notices].join('\n\n')
+      conversation.push(userInput(text))
+      transcript.push({ role: 'results', step: steps, text })
       return finish('stalled')
     }
     if (idleSteps === MAX_IDLE_STEPS - 1) notices.push(m.idle)
@@ -502,6 +509,7 @@ export async function runRound({ ctx, session, header, snapshot, view, policy, c
 
 /**
  * @typedef {object} RoundResult
+ * @property {object} scene - the next request, without a cancellation signal.
  * @property {CurationPlan} plan - every mark made in the round.
  * @property {boolean} committed - the model returned done.
  * @property {'done'|'steps'|'stalled'|'stopped'|'restarts'|'return'|'no-room'|'error'} end - why the round ended.

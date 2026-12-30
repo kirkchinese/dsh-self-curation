@@ -219,7 +219,7 @@ for (const previous of [false, true]) {
     const result = await runRound(input)
     assert.equal(result.committed, true)
     const first = lastText(model.calls[0])
-    const steps = [previous && INSTRUCTION.lookUp, INSTRUCTION.noteStep.write, INSTRUCTION.mark].filter(Boolean)
+    const steps = [previous && INSTRUCTION.lookUp(true), INSTRUCTION.noteStep.write, INSTRUCTION.mark].filter(Boolean)
     const numbered = steps.map((text, i) => `${i + 1}. ${text}`).join('\n')
     assert.match(first, like(`${INSTRUCTION.steps}\n\n${numbered}\n\n`))
     assert.match(first, like(INSTRUCTION.byTool))

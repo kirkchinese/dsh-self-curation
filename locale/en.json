@@ -2,6 +2,6 @@
   "meta": {
     "title": "Self-curation",
     "detail": "docs/guide.en.md",
-    "description": "Let the model choose when to curate its context and what to keep, summarize or omit. Select Curate next to the message box to check usage, edit notes or undo changes. Add instructions after /curate, for example: /curate keep the API details."
+    "description": "Let the model choose when to curate its context and what to keep, summarize or omit. Select Curate by the message box to check usage, edit notes or restore a passage. Add instructions after /curate, for example: /curate keep the API details."
   }
 }

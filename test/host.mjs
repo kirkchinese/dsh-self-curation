@@ -77,15 +77,6 @@ export async function makeHost({ script = [], repeat = false, curation = {}, tur
     get(id) { return agents.get(String(id)) }
 
     list() { return [...agents.values()] }
-
-    /** Undo starts a new agent with a seed; run the real persistence and session services. */
-    async createFromData(data, { setup, agentOptions }) {
-      const session = await enter(data, 'create')
-      const agent = { session, options: agentOptions, status: 'idle' }
-      await setup(ctx, agent)
-      agents.set(session.id, agent)
-      return { agent }
-    }
   }
   let engine
   class ObservedEngine extends SelfCurationEngine {

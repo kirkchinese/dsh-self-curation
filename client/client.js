@@ -3,9 +3,11 @@
 // module table, styles use only --dsw-alias-* theme tokens, and every Host call goes
 // through the authenticated Typert Remote channel (`ctx.remote.selfCuration`).
 //
-// Seats: a right-sidebar page ("Self-curation") for the open session, a composer
-// button that opens it, the plugin row's configuration page (volatile settings
-// written through the Host settings form), and the bundle page (recent curations).
+// Seats: a right-sidebar page ("Self-curation") for the open session, the same page
+// for a conversation that has a panel of its own (a Citer topic), a composer button
+// that opens the one that fits, the plugin row's configuration page (volatile
+// settings written through the Host settings form), and the bundle page (recent
+// curations).
 window.__ModuleLoader__.load({
   id: '@kirkchinese/dsh-self-curation',
   factory(require) {
@@ -20,10 +22,14 @@ window.__ModuleLoader__.load({
 
     const PACKAGE = '@kirkchinese/dsh-self-curation'
     /** Replacing the package brings a new page at once, but DSH keeps the other half until it restarts. */
-    const VERSION = '1.0.0-rc.8'
+    const VERSION = '1.0.0-rc.9'
     const ROW_ID = 'self-curation-engine'
     const TAB_ID = PACKAGE
     const TAB_KIND = 'self-curation'
+    const ASIDE_ID = `${PACKAGE}/aside`
+    const ASIDE_KIND = 'self-curation-aside'
+    /** The page of a conversation that is not the one on screen. The tab keeps its address over a reload. */
+    const ASIDE_ADDRESS = 'dsh-resource://self-curation/'
     const NS = 'selfCuration'
 
     // ---------------------------------------------------------------- remote
@@ -177,7 +183,7 @@ window.__ModuleLoader__.load({
 
     const DICT = {
       zh: {
-        locale: 'zh-CN', title: '自整理上下文', guide: '查看用量、整理上下文，或对照原文还原改动。',
+        locale: 'zh-CN', title: '自整理上下文', aside: title => `这里管的是${title ? `「${title}」` : '另一个对话'}，不是主对话。`, other: '另一个对话', guide: '查看用量、整理上下文，或对照原文还原改动。',
         button: '整理', buttonOff: '整理 · 关', used: '上下文用量', at: n => `${n} 时整理`, left: n => `还能聊约 ${n} token，之后模型会自己整理一次。`,
         retry: n => `再聊约 ${n} token，模型会再试一次。`, later: n => `再聊约 ${n} token，模型才会再次整理。`,
         due: '已到整理线，模型会在下一步开始前整理。', fallback: 'DSH 自带的压缩可能先开始。',
@@ -214,15 +220,13 @@ window.__ModuleLoader__.load({
         details: '查看改动', collapse: '收起', turn: n => `第 ${n} 轮对话`, original: '原文', summary: '概括', omitted: '省略', why: '省略说明',
         roles: { user: '用户', assistant: '助手', tool: '工具结果', context: '系统注入', checkpoint: '之前的概括', system: '系统提示', developer: '工具变更' },
         compare: '对照原文', noArchive: '没有可用的存档，原文仍在对话记录里。', truncated: '原文太长，只显示开头部分。',
-        undo: '撤销整次', restore: '还原这一处', restored: '已还原', restoredRow: '已还原一处原文。', restoreCut: '还原中断了，可以再试一次。', undone: '打开撤销后的对话',
-        undoTitle: '撤销这次整理？', restoreTitle: '还原这段原文？',
-        newSession: '会新建一个对话，保留原来的消息角色和后续对话。原对话不变。',
+        restore: '还原这一处', restored: '已还原', restoredRow: '已还原一处原文。', restoreCut: '还原中断了，可以再试一次。',
+        restoreTitle: '还原这段原文？',
         asUser: '原文会以一条用户消息的形式放回当前对话，取代整理后的文字。',
-        laterCount: n => `之后的 ${n} 次整理也会一起撤销。`,
         reread: n => `如果缓存还在、模型和线路没变，下次请求要重新读约 ${n} token。`, noReread: '如果缓存还在、模型和线路没变，下次请求不用重读。',
         hold: '还原后会超过整理线，自动整理会等上下文再增长一些。',
         compact: '还原后会超过 DSH 的压缩线。下次发消息时，DSH 会立即概括上下文。',
-        reason: { unloaded: '请先打开这个对话，发一条消息后再试。', busy: '对话正在进行，等它结束后再试。', superseded: '这段内容后来又被整理过。请先撤销后来的整理。', missing: '找不到对应的对话记录，无法还原。', done: '已还原，无需再操作。' },
+        reason: { unloaded: '请先打开这个对话，发一条消息后再试。', busy: '对话正在进行，等它结束后再试。', superseded: '这段内容后来又被整理过。', missing: '找不到对应的对话记录，无法还原。', done: '已还原，无需再操作。' },
         storage: '所有对话的存档', unlimited: '不限', full: '存档已满。整理会继续，新原文只留在对话记录里。请提高上限或清空存档。',
         nothingLeft: '只剩整理记录，已经没有原文副本。',
         clear: '清空存档', clearTitle: '清空所有对话的存档？',
@@ -240,6 +244,9 @@ window.__ModuleLoader__.load({
         save: '保存', saving: '保存中…', savedConfig: '已保存', discard: '放弃修改', reset: '恢复默认',
         refused: '保存失败。请检查数值或刷新后重试。', readOnly: '当前配置只能查看。', invalid: '请检查：',
         range: (min, max) => `请输入 ${min} 到 ${max} 之间的数值。`, least: n => `请输入不小于 ${n} 的整数。`, lessMargin: '额外预留太大，没有给整理留出空间，请调小。',
+        interview: '问问整理的模型', askedAuto: '整理完自动问的', autoTopics: ['哪句说明难懂', '查了什么，查到没有', '最拿不准什么', '想做却做不到的', '上次整理留下的够不够用'],
+        ask: '问', askMore: '接着问它', asking: '正在等它回答…', askCost: '每问一次，它都要把整理时的上下文重读一遍；缓存还在时便宜得多。', askClosed: '现在问不了了：只留着最近 5 次整理，重启 DSH 或关掉调试模式后也会清掉。',
+        read: (all, cached, out) => `读 ${all}（缓存 ${cached}），写 ${out}`,
         advanced: '高级', example: '示例（1M 上下文）', threshold: n => `上下文用到 ${n} 时整理`,
         fixed: n => `按固定值 ${n} token 触发，优先于百分比`, limited: n => `最多留 ${n} token 给整理，优先于百分比`, actual: n => `实际在约 ${n} token 时整理。`,
         mostSpace: (n, most) => n === 1 ? `有记录的一次整理用了 ${most} token。` : `有记录的最近 ${n} 次整理最多用了 ${most} token。`,
@@ -255,7 +262,7 @@ window.__ModuleLoader__.load({
         times: '次', rounds: '轮',
         fields: {
           conversations: ['自动整理哪些对话'], roomRatio: ['什么时候自动整理'],
-          roomLimitTokens: ['最多给整理留多少空间', '查原文、写概括要用的空间。默认最多留 100K，窗口大的模型因此可以晚一点再整理。不限时按上面的百分比留。'],
+          roomLimitTokens: ['最多给整理留多少空间', '查原文、写概括要用的空间。默认最多留 100K，窗口大的模型因此可以晚一点再整理：细节留得更久，但每一步重读的也更多。选不限就按上面的百分比，整理得更早，更省 token。'],
           modelRequests: ['模型可以主动整理', '只在开着自动整理的对话里生效。关闭后，新对话不提供申请工具。'],
           idleCuration: ['闲置时先整理', n => `闲置满 ${n} 分钟、上下文又很大时，先整理一次。之后接着聊就不用重读全文；如果不再聊，这次就白花了。`],
           idleRatio: ['上下文到多大才整理', (p, n) => `自动整理线的 ${p}%，约 ${n} token。`],
@@ -263,6 +270,7 @@ window.__ModuleLoader__.load({
           requestRatio: ['模型可以从多少开始申请'], roomFull: ['整理空间用完时', '两种方式都保留已做的改动。继续整理会清掉整理时的往来；直接放行会回到对话。'],
           archiveLimitMB: ['存档空间上限', '所有对话共用，0 表示不限。'], model: ['整理用的模型', '默认沿用对话的模型和缓存。'],
           thresholdTokens: ['固定整理线', '设为 0 时由百分比和预留上限决定。'], subagents: ['自动整理子智能体对话', '跟随父对话：父对话自动整理时才整理。'], archive: ['存档原文', '关闭后，新原文只保留在对话记录里。'],
+          debug: ['调试模式', '每次整理完，在后台问那个模型几个问题：哪里难懂，什么没做成。最近 5 次还能接着问，直到 DSH 重启。每次整理多一次请求。'],
           protectTailTokens: ['另外保留最近多少内容', '最新的提问和还没读过的工具结果默认保留，单条特别长的消息除外。'],
           segmentTokens: ['长对话分段大小', '把过长的一轮对话分成小段，便于单独整理。'], minRoomRatio: ['空间不足时折叠长消息', '剩余空间低于窗口的这个比例，而且不到预留的三分之一时，模型先看首尾，按需读全文。'],
           maxRounds: ['最多整理几轮', '一轮没整理完，先保留已做的改动再继续。'], maxSteps: ['每轮最多请求模型几次'],
@@ -272,7 +280,7 @@ window.__ModuleLoader__.load({
         },
       },
       en: {
-        locale: 'en-US', title: 'Self-curation', guide: 'Check context usage, curate now, or review and undo changes.',
+        locale: 'en-US', title: 'Self-curation', aside: title => `This page belongs to ${title ? `“${title}”` : 'another conversation'}, not to the main one.`, other: 'another conversation', guide: 'Check context usage, curate now, or review and restore passages.',
         button: 'Curate', buttonOff: 'Curate · off', used: 'Context used', at: n => `Curate at ${n}`, left: n => `About ${n} tokens left before the model curates this conversation.`,
         retry: n => `The model will try again after about ${n} more tokens.`, later: n => `Automatic curation will wait for about ${n} more tokens.`,
         due: 'The model will curate before the next step.', fallback: ' DSH may compact the context first.',
@@ -308,16 +316,14 @@ window.__ModuleLoader__.load({
         details: 'Review changes', collapse: 'Collapse', turn: n => `Turn ${n}`, original: 'Original', summary: 'Summary', omitted: 'Omitted', why: 'Reason for omission',
         roles: { user: 'User', assistant: 'Assistant', tool: 'Tool result', context: 'Added by the system', checkpoint: 'Earlier summary', system: 'System prompt', developer: 'Tool update' },
         compare: 'Compare with original', noArchive: 'No archive available. The original is still in the conversation log.', truncated: 'Showing only the beginning of this long original.',
-        undo: 'Undo curation', restore: 'Restore this passage', restored: 'Restored', restoredRow: 'One passage was restored.', restoreCut: 'The restore was cut off. You can try again.', undone: 'Open restored conversation',
-        undoTitle: 'Undo this curation?', restoreTitle: 'Restore this passage?',
-        newSession: 'A new conversation will keep the original roles and later messages. This conversation stays unchanged.',
+        restore: 'Restore this passage', restored: 'Restored', restoredRow: 'One passage was restored.', restoreCut: 'The restore was cut off. You can try again.',
+        restoreTitle: 'Restore this passage?',
         asUser: 'The original text will replace the curated passage as one user message in this conversation.',
-        laterCount: n => `This also undoes ${n} later ${n === 1 ? 'curation' : 'curations'}.`,
         reread: n => `If the cache is still available and the model and provider stay the same, the next request will reread about ${n} tokens.`,
         noReread: 'If the cache is still available and the model and provider stay the same, nothing needs to be reread.',
         hold: 'This exceeds the curation threshold. Automatic curation will wait for more messages.',
         compact: 'This exceeds the DSH compaction threshold. DSH will summarize the context on your next message.',
-        reason: { unloaded: 'Open this conversation and send a message first.', busy: 'Wait for this conversation to finish running.', superseded: 'This passage has been curated again. Undo the later curation first.', missing: 'The original conversation record is unavailable.', done: 'Already restored.' },
+        reason: { unloaded: 'Open this conversation and send a message first.', busy: 'Wait for this conversation to finish running.', superseded: 'This passage has been curated again.', missing: 'The original conversation record is unavailable.', done: 'Already restored.' },
         storage: 'Archives · All conversations', unlimited: 'Unlimited', full: 'Archives are full. Curation continues, but new originals stay only in the conversation log. Increase the limit or clear archives.',
         nothingLeft: 'Only curation records are left, no copies of the originals.',
         clear: 'Clear archives', clearTitle: 'Clear archives for all conversations?',
@@ -335,6 +341,9 @@ window.__ModuleLoader__.load({
         save: 'Save', saving: 'Saving…', savedConfig: 'Saved', discard: 'Discard changes', reset: 'Reset', refused: 'Could not save. Check the values or refresh and try again.',
         readOnly: 'These settings are read-only.', invalid: 'Check: ',
         range: (min, max) => `Enter a value from ${min} to ${max}.`, least: n => `Enter a whole number of at least ${n}.`, lessMargin: 'This leaves no room for curation. Enter a smaller value.',
+        interview: 'Ask the model that curated', askedAuto: 'Asked automatically after the curation', autoTopics: ['what was hard to follow', 'what it looked up, and whether it found it', 'what it was least sure about', 'what it wanted to do and couldn’t', 'whether the last curation had left enough'],
+        ask: 'Ask', askMore: 'Ask it something else', asking: 'Waiting for its answer…', askCost: 'For every question it rereads the context it had during the curation, which costs much less while the cache is alive.', askClosed: 'It can’t be asked any more: only the last five curations are kept for that, until DSH restarts or debug mode is turned off.',
+        read: (all, cached, out) => `${all} read (${cached} cached), ${out} written`,
         advanced: 'Advanced', example: 'Example (1M context)', threshold: n => `Curate at ${n} of context`,
         fixed: n => `Fixed trigger of ${n} tokens overrides this percentage`, limited: n => `The limit of ${n} tokens for curation overrides this percentage`, actual: n => `Curation starts at about ${n} tokens.`,
         mostSpace: (n, most) => n === 1 ? ` The one curation on record used ${most} tokens.` : ` The last ${n} curations on record used at most ${most} tokens.`,
@@ -350,7 +359,7 @@ window.__ModuleLoader__.load({
         times: 'times', rounds: 'rounds',
         fields: {
           conversations: ['Curate automatically'], roomRatio: ['When to curate automatically'],
-          roomLimitTokens: ['Most space to keep for curation', 'For looking up originals and writing summaries. At most 100K by default, so that curation starts later in large windows. Without a limit, the percentage above decides.'],
+          roomLimitTokens: ['Most space to keep for curation', 'For looking up originals and writing summaries. At most 100K by default, so that curation starts later in large windows: details stay longer, but every step rereads more. With Unlimited the percentage above decides: curation starts earlier and takes fewer tokens.'],
           modelRequests: ['Let the model request curation', 'Only in conversations with automatic curation on. Turn this off to omit the tool from new conversations.'],
           idleCuration: ['Curate while idle', n => `After ${n} minutes of inactivity, curate a large context once. That saves rereading the full conversation when you return. If you don’t return, the extra call is wasted.`],
           idleRatio: ['Minimum context size', (p, n) => `${p}% of the automatic threshold, about ${n} tokens.`],
@@ -358,6 +367,7 @@ window.__ModuleLoader__.load({
           requestRatio: ['When the model can ask'], roomFull: ['When curation space runs out', 'Both keep changes. Continue clears the working dialogue; return goes straight back to chat.'],
           archiveLimitMB: ['Archive limit', 'Shared across conversations. Set to 0 for no limit.'], model: ['Curation model', 'Use the same model by default to reuse cached context.'],
           thresholdTokens: ['Fixed trigger', 'Set to 0 to go by the percentage and the space limit.'], subagents: ['Auto-curate subagent conversations', 'Only when the conversation that started them is curated automatically.'], archive: ['Archive originals', 'When off, new originals stay only in the conversation log.'],
+          debug: ['Debug mode', 'After each curation, ask the model in the background how it went: what was hard to follow, what it couldn’t do. You can go on asking about the last five until DSH restarts. Takes one more request per curation.'],
           protectTailTokens: ['Extra recent content to keep', 'The latest question and unread tool results are kept by default, except for unusually large messages.'],
           segmentTokens: ['Passage size', 'Split long turns into passages the model can curate individually.'], minRoomRatio: ['Fold long messages', 'When less than this share of the window is free, and less than a third of the space kept for curation, show the ends first. The model can read more on demand.'],
           maxRounds: ['Maximum rounds', 'Keep changes between rounds of an unfinished curation.'], maxSteps: ['Model calls per round'],
@@ -458,12 +468,12 @@ window.__ModuleLoader__.load({
     const delta = (from, to) => `${tokens(from)} → ${tokens(to)}`
 
     // Abort on close or session change; never show the previous passage while a new one loads.
-    function useRequest(api, request) {
+    function useRequest(api, request, revision) {
       const [result, setResult] = useState({})
-      const key = JSON.stringify(request)
+      const key = JSON.stringify({ request, revision })
       useEffect(() => {
         const controller = new AbortController()
-        api.request(JSON.parse(key), controller.signal).then(
+        api.request(JSON.parse(key).request, controller.signal).then(
           value => setResult({ key, value }),
           error => { if (!controller.signal.aborted) setResult({ key, error: errorText(error) }) })
         return () => controller.abort()
@@ -508,25 +518,22 @@ window.__ModuleLoader__.load({
 
     function RestoreDialog({ app, t, summary, mark, onClose, onRestored }) {
       const { sessionId, id } = summary
-      const undo = mark === undefined
-      const params = undo ? { sessionId, id } : { sessionId, id, mark }
+      const params = { sessionId, id, mark }
       const { value: preview, error } = useRequest(app.api, { action: 'restore-preview', ...params })
       const restore = async () => {
         const result = await app.api.request({ action: 'restore', ...params })
         if (!result.sessionId) throw new Error(t.reason[result.reason] ?? t.reason.missing)
         onClose()
         onRestored?.()
-        if (undo) app.api.open(result.sessionId)
         // Do not let an overview failure invite a second restore after a successful write.
         app.api.request({ action: 'overview', sessionId }).then(data => app.stores.put(sessionId, data), () => {})
       }
       const warning = preview?.overCompaction ? t.compact : preview?.overThreshold ? t.hold : null
-      return h(Confirm, { t, title: undo ? t.undoTitle : t.restoreTitle, warning: !!warning, onClose,
-        confirm: preview?.possible && (undo ? t.undo : t.restore), onConfirm: restore },
+      return h(Confirm, { t, title: t.restoreTitle, warning: !!warning, onClose,
+        confirm: preview?.possible && t.restore, onConfirm: restore },
         error ? div('scx-error', error) : !preview ? note(t.loading) : !preview.possible ? t.reason[preview.reason] ?? t.reason.missing :
           h(React.Fragment, null,
-            div('', undo ? t.newSession : t.asUser),
-            undo && preview.laterCurations > 0 && div('scx-label', t.laterCount(preview.laterCurations)),
+            div('', t.asUser),
             div('scx-label', `${delta(preview.tokensNow, preview.tokensAfter)} tokens`),
             note(preview.rereadTokens > 0 ? t.reread(tokens(preview.rereadTokens)) : t.noReread), warning && div('scx-warning', warning)))
     }
@@ -574,9 +581,37 @@ window.__ModuleLoader__.load({
         summary.spaceUsed > 0 && note(t.space(tokens(summary.spaceUsed), tokens(summary.space))))
     }
 
+    /** Debug mode: what the model that curated says about it, and more questions to it. */
+    function Interview({ app, t, summary }) {
+      const { sessionId, id } = summary
+      // The list on the plugin page is read once. What is new since then comes from the conversation.
+      const { data } = useOverview(app.stores, sessionId)
+      const s = data?.history.find(item => item.id === id) ?? summary
+      const { value } = useRequest(app.api, { action: 'record', sessionId, id }, s.asked)
+      const [question, setQuestion] = useState('')
+      const action = useAction()
+      // What is there stays while the next answer is fetched.
+      const known = useRef([])
+      if (value) known.current = value.interview ?? []
+      const ask = () => action.run(async () => {
+        await app.api.request({ action: 'ask', sessionId, id, question: question.trim() })
+        setQuestion('')
+      })
+      const cost = ({ usage: u, durationMs }) => u && note([t.read(tokens((u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0)), tokens(u.cacheReadTokens ?? 0), tokens(u.outputTokens ?? 0)),
+        t.duration(Math.max(1, Math.round((durationMs ?? 0) / 1000)))].join(' · '))
+      return div('scx-box scx-stack', div('scx-label', t.interview),
+        known.current.map(({ by, question: asked, answer, error, ...rest }, index) => h('div', { key: index, className: 'scx-stack' },
+          by === 'auto' ? note(`${t.askedAuto} · ${t.autoTopics.slice(0, /^5\. /m.test(asked) ? 5 : 4).map((topic, n) => `${n + 1} ${topic}`).join(' · ')}`) : div('scx-label', asked),
+          answer ? passage(t.interview, answer) : div('scx-error', error), cost(rest))),
+        s.asking && div('scx-inline', h(StateDot, { state: 'ongoing' }), t.asking),
+        s.open ? h(React.Fragment, null,
+          div('scx-row', h(Input, { value: question, placeholder: t.askMore, 'aria-label': t.askMore, disabled: action.busy, onChange: e => setQuestion(e.target.value) }),
+            h(Button, { size: 'sm', variant: 'outline', disabled: action.busy || s.asking || !question.trim(), onClick: ask }, t.ask)), note(t.askCost)) : note(t.askClosed),
+        action.error)
+    }
+
     function RecordRow({ app, t, summary: s, chat, onRestored, point }) {
       const [open, setOpen] = useState(false)
-      const [undo, setUndo] = useState(false)
       const toggle = useRef(null)
       // The button that was pressed is gone after a restore.
       const restored = () => { setTimeout(() => toggle.current?.focus()); onRestored?.() }
@@ -589,21 +624,19 @@ window.__ModuleLoader__.load({
         s.dropped > 0 && t.dropped(s.dropped), t.duration(Math.max(1, Math.round(s.durationMs / 1000)))] : notesOnly ? s.outcome !== 'done' && [t.notesOnly] : !nothing && [t.unchanged]
       const kept = changed && ['stopped', 'cancelled', 'interrupted'].includes(s.outcome) && t.kept
       const text = [title, kept, ...(details || []), partial && t.more].filter(Boolean).join(' · ')
-      const undoLink = (changed || notesOnly) && (s.undone ? link(t.undone, () => app.api.open(s.undone.sessionId)) : link(t.undo, () => setUndo(true)))
       const label = !chat && changed ? h('span', { className: 'scx-stack scx-summary' },
         h('span', { className: 'scx-label' }, `${title} · ${details[0]}`),
         h('span', { className: 'scx-note' }, [...details.slice(1), kept, partial && t.more].filter(Boolean).join(' · '))) : text
       const status = partial || s.outcome === 'interrupted' ? 'warning' : s.outcome === 'done' && changed ? 'done' : 'idle'
       return div(chat ? 'scx-chat scx-stack' : 'scx-stack',
-        !chat && div('scx-between', note([point && `#${point.number}`, time(s.startedAt, t), s.trigger === 'model' ? t.modelAsked : s.trigger === 'manual' ? t.manual : s.trigger === 'idle' ? t.whileIdle : t.auto].filter(Boolean).join(' · ')), undoLink),
+        !chat && div('scx-between', note([point && `#${point.number}`, time(s.startedAt, t), s.trigger === 'model' ? t.modelAsked : s.trigger === 'manual' ? t.manual : s.trigger === 'idle' ? t.whileIdle : t.auto].filter(Boolean).join(' · '))),
         div('scx-result',
           changed || s.notes || point ? h('button', { ref: toggle, className: 'scx-disclosure', type: 'button', title: open ? t.collapse : changed ? t.details : t.notes, 'aria-expanded': open, onClick: () => setOpen(!open) },
-            h(StateDot, { state: status }), label, icon(open ? Down : Right, 14)) : div('scx-inline', h(StateDot, { state: status }), text),
-          chat && undoLink),
+            h(StateDot, { state: status }), label, icon(open ? Down : Right, 14)) : div('scx-inline', h(StateDot, { state: status }), text)),
         point?.opening && note(point.opening),
         open && point && h(PointDetails, { app, t, sessionId: s.sessionId, point, omitNotes: !!s.notes }),
         open && h(Changes, { key: `${s.cleared}:${s.restored}`, app, t, summary: s, onRestored: restored }),
-        undo && h(RestoreDialog, { app, t, summary: s, onClose: () => setUndo(false), onRestored }))
+        open && !s.cleared && (s.open || s.asking || s.asked > 0) && h(Interview, { app, t, summary: s }))
     }
 
     function nextTrigger(data) {
@@ -766,7 +799,7 @@ window.__ModuleLoader__.load({
         more && h(Button, { size: 'sm', variant: 'outline', disabled: action.busy, onClick: older }, t.older))
     }
 
-    function SessionPanel({ app, sessionId }) {
+    function SessionPanel({ app, sessionId, aside }) {
       const t = app.useLocale()
       const { data, error, connected } = useOverview(app.stores, sessionId)
       const [request, setRequest] = useState('')
@@ -783,7 +816,7 @@ window.__ModuleLoader__.load({
         if (name === 'curate') { setRequest(''); setEmpty(value.when === 'now' && value.tokens == null) }
       })
       return div('scx-panel',
-        connected === false && note(t.reconnect),
+        aside !== undefined && note(t.aside(aside)), connected === false && note(t.reconnect),
         h(Usage, { app, t, sessionId, data }),
         progress && div('scx-section', h(Progress, { app, t, sessionId, progress })),
         !progress && requested && (data.modelRequest?.when === 'turn_end'
@@ -814,7 +847,7 @@ window.__ModuleLoader__.load({
       const text = busy ? t.short : off ? t.buttonOff : t.button
       const hint = outdated ? `${t.title} · ${t.updated}` : busy ? t.working : warn ? `${t.title} · ${t.warning}` : off ? `${t.title} · ${data.enabled ? t.manualOnly : t.conversations.none[0]}` : next && data.tokens != null ? `${t.title} · ${tokens(data.tokens)} / ${tokens(data.policy.window)} · ${t.at(tokens(next))}` : t.title
       return h('button', { type: 'button', className: 'scx-trigger', title: hint, 'aria-label': hint,
-        'data-state': busy ? 'busy' : (near || warn) ? 'hot' : 'idle', onClick: open },
+        'data-state': busy ? 'busy' : (near || warn) ? 'hot' : 'idle', onClick: () => open(sessionId) },
       busy ? h(StateDot, { state: 'ongoing' }) : icon(warn ? Warning : Layers), text)
     }
 
@@ -916,7 +949,7 @@ window.__ModuleLoader__.load({
       thresholdTokens: 0, idleCuration: false, idleRatio: 0.8, idleMinutes: 50, subagents: false, archive: true,
       protectTailTokens: 0, segmentTokens: 24000, minRoomRatio: 0.08, maxRounds: 6,
       maxSteps: 16, maxRestarts: 3, maxOutputTokens: 32000, retryGrowthTokens: 32000,
-      safetyMarginTokens: 32768, dataDir: '',
+      safetyMarginTokens: 32768, dataDir: '', debug: false,
     }
     const bounds = { roomRatio: [40, 90], idleRatio: [10, 100], idleMinutes: [1, 1440], minRoomRatio: [2, 50], maxRounds: [1], maxSteps: [1], maxOutputTokens: [4096] }
     const roomLimits = [0, 200_000, 150_000, 120_000, 100_000, 80_000]
@@ -1076,11 +1109,14 @@ window.__ModuleLoader__.load({
         const dictionary = () => String(locale?.getSnapshot().active ?? navigator.language).startsWith('zh') ? DICT.zh : DICT.en
         ctx.inject(['remote.selfCuration'], c => {
           const api = createApi(c)
-          const sessions = () => ctx.get('sessions')?.list.getSnapshot().byId ?? {}
+          const list = () => ctx.get('sessions')?.list
+          const sessions = () => list()?.getSnapshot().byId ?? {}
+          // A topic is not in the list before its panel has loaded it.
+          const titleOf = id => sessions()[id]?.displayTitle || sessions()[id]?.title || ''
           const app = {
             api, stores: createStores(api), useLocale: () => useSyncExternalStore(subscribe, dictionary, dictionary),
             openSettings: () => ctx.get('pluginNavigation')?.openBundle(PACKAGE),
-            sessionTitle: id => sessions()[id]?.displayTitle || id.slice(-8),
+            sessionTitle: id => titleOf(id) || id.slice(-8),
           }
           function RowConfig({ form, view }) {
             const t = app.useLocale()
@@ -1100,7 +1136,27 @@ window.__ModuleLoader__.load({
           c.slots.inject('plugins.row.config', () => c.slots.register({ name: 'plugins.row.config', key: `${PACKAGE}#${ROW_ID}` }, RowConfig))
           c.slots.inject('plugins.bundle.config', () => c.slots.register({ name: 'plugins.bundle.config', key: PACKAGE }, BundleConfig))
           c.inject(['uiConversation'], chat => registerChat(chat, app))
-          const open = () => ctx.get('sidebarRight')?.openTab(TAB_KIND)
+          const idOf = address => {
+            try { return decodeURIComponent(address.slice(ASIDE_ADDRESS.length)) } catch { return '' }
+          }
+          // A conversation can have its message box somewhere else than in the main column: a Citer topic lives in the
+          // sidebar. Its page opens in a window of its own, beside it, since the tab belongs to the conversation on screen.
+          const open = sessionId => {
+            const sidebar = ctx.get('sidebarRight')
+            const shown = sidebar?.mounted?.getSnapshot()
+            if (shown === undefined || shown === sessionId) sidebar?.openTab(TAB_KIND)
+            else sidebar.openResource(`${ASIDE_ADDRESS}${encodeURIComponent(sessionId)}`, { kind: ASIDE_KIND, destination: 'float' })
+          }
+          const useTitleOf = id => useSyncExternalStore(listener => list()?.subscribe(listener) ?? (() => {}), () => titleOf(id))
+          function Aside({ useTabInfo }) {
+            const id = idOf(useTabInfo().tab.contentId)
+            return h(SessionPanel, { key: id, app, sessionId: id, aside: useTitleOf(id) })
+          }
+          function AsideTitle({ useTabInfo }) {
+            const title = useTitleOf(idOf(useTabInfo().tab.contentId))
+            const t = app.useLocale()
+            return `${t.button} · ${title || t.other}`
+          }
           c.slots.inject('conversation.input.left', () => c.slots.register({
             name: 'conversation.input.left', id: 'self-curation', order: 45, label: () => dictionary().title,
           }, ({ sessionId }) => h(ComposerButton, { app, sessionId, open })))
@@ -1112,6 +1168,12 @@ window.__ModuleLoader__.load({
             tabs.slots.inject('sidebar.right.pane.tab.title', () => tabs.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID }, () => app.useLocale().button))
             tabs.slots.inject('sidebar.right.pane.tab', () => tabs.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID },
               ({ sessionId }) => h(SessionPanel, { key: sessionId, app, sessionId })))
+            tabs.effect(() => tabs.sidebarRightTabs.register({
+              id: ASIDE_ID, kind: ASIDE_KIND, patterns: [`${ASIDE_ADDRESS}**`], canOpen: address => address.startsWith(ASIDE_ADDRESS) && idOf(address) !== '',
+              title: address => `${dictionary().button} · ${titleOf(idOf(address)) || dictionary().other}`,
+            }), 'self-curation: page of a conversation in a panel of its own')
+            tabs.slots.inject('sidebar.right.pane.tab.title', () => tabs.slots.register({ name: 'sidebar.right.pane.tab.title', key: ASIDE_ID }, AsideTitle))
+            tabs.slots.inject('sidebar.right.pane.tab', () => tabs.slots.register({ name: 'sidebar.right.pane.tab', key: ASIDE_ID }, Aside))
           })
         })
       },

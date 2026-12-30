@@ -93,35 +93,3 @@ export function earlierNotes(session) {
   const latest = found.pop()
   return latest && { ...latest, earlier: true, outdated: found.map(({ entry }) => entry) }
 }
-
-/**
- * The notes of a conversation without one of its curations: the latest that this one did not write. Undoing it can bring
- * older ones back beside them, or take away the message they stand in.
- * @param {any} session - the conversation as it is.
- * @param {any} copy - the same without the curation.
- * @param {readonly any[]} events - the log of the conversation.
- * @param {string} commandId - the curation.
- * @param {number} since - its first replacement.
- * @returns {Map<number, string | undefined>} the messages of the copy whose notes have to change, each with its notes; undefined removes them.
- */
-export function notesWithout(session, copy, events, commandId, since) {
-  /** Which notes each message carries, and which curation wrote them. A curation that keeps them, or a restored passage, repeats the last ones. */
-  const versions = new Map()
-  let last
-  for (const event of replacements(events)) {
-    const notes = notesIn(firstText(event))
-    if (notes && notes.text !== last?.text) last = { text: notes.text, by: event.data.source.sourceCommandId }
-    if (notes) versions.set(Number(event.seq), last)
-  }
-  const left = carriers(copy)
-  const notes = [...left, ...carriers(session).slice(-1)].findLast(({ seq }) => versions.get(seq).by !== commandId)
-  const place = notes && left.findLast(({ seq }) => versions.get(seq) === versions.get(notes.seq))
-  // Where nothing came after the curation, everything is as it was before it.
-  const extra = left.filter(item => item !== place && (item.seq > since || !(place?.seq < since)))
-  const changes = new Map(extra.map(({ seq }) => [seq, undefined]))
-  if (notes && !place) {
-    const summary = left.at(-1) ?? inContext(copy).find(event => bodyAt(firstText(event)) >= 0 && LABELS.heading.test(firstText(event).slice(bodyAt(firstText(event)))))
-    if (summary) changes.set(Number(summary.seq), notes.block)
-  }
-  return changes
-}

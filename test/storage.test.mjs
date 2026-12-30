@@ -224,9 +224,9 @@ test('clear removes text, preserves restore metadata and replaces paths with pri
   assert.match(await readFile(path, 'utf8'), /清空.*会话记录/)
   assert.equal((await stat(path)).mode & 0o777, 0o600)
   assert.doesNotMatch(await readFile(other, 'utf8'), /清空/)
-  record.undone = { at: Date.now(), sessionId: 'undo' }
+  record.rounds[0].applied[0].restored = { at: Date.now(), seq: 88 }
   await engine.records.save(record) // restoration may have read the record before the clear
-  assert.equal((await host.lastRecord()).undone.sessionId, 'undo')
+  assert.equal((await host.lastRecord()).rounds[0].applied[0].restored.seq, 88)
   assert.doesNotMatch(JSON.stringify(await host.lastRecord()), /sensitive|transcript/)
   await engine.storage.clear()
   assert.match(await readFile(other, 'utf8'), /清空/)
