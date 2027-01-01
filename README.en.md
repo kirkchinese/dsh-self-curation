@@ -35,9 +35,9 @@ At turn 20, after several compactions, you ask: **“Why did we decide against a
 
 <div align="center">
 
-<a href="https://github.com/kirkchinese/dsh-self-curation/releases/download/v1.0.0/self-curation-film-1080p.mp4"><img src="docs/film-zh.webp" alt="Film poster: the whale girl holds a card that says “this one stays”" width="640" /></a>
+<a href="https://www.bilibili.com/video/BV1zc2azRExP/"><img src="docs/film-zh.webp" alt="Film poster: the whale girl holds a card that says “this one stays”" width="640" /></a>
 
-<sub>🎬 1:44, how it forgets and how it remembers · in Chinese, click to download · AI voice</sub>
+<sub>🎬 1:44, how it forgets and how it remembers · in Chinese, click to watch on Bilibili · <a href="https://github.com/kirkchinese/dsh-self-curation/releases/download/v1.0.0/self-curation-film-1080p.mp4">download with English subtitles</a> · AI voice</sub>
 
 </div>
 

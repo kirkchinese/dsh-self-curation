@@ -35,9 +35,9 @@ DSH 自带的压缩按新旧来，旧的都变成一篇摘要；自整理看的�
 
 <div align="center">
 
-<a href="https://github.com/kirkchinese/dsh-self-curation/releases/download/v1.0.0/self-curation-film-1080p.mp4"><img src="docs/film-zh.webp" alt="短片封面：鲸鱼娘抱着一张写着“这句不能丢”的卡片" width="640" /></a>
+<a href="https://www.bilibili.com/video/BV1zc2azRExP/"><img src="docs/film-zh.webp" alt="短片封面：鲸鱼娘抱着一张写着“这句不能丢”的卡片" width="640" /></a>
 
-<sub>🎬 1 分 44 秒，看它怎么忘、又怎么记住 · 点图下载短片 · 旁白由 AI 合成</sub>
+<sub>🎬 1 分 44 秒，看它怎么忘、又怎么记住 · 点图去 B 站看 · <a href="https://github.com/kirkchinese/dsh-self-curation/releases/download/v1.0.0/self-curation-film-1080p.mp4">下载 1080p</a> · 旁白由 AI 合成</sub>
 
 </div>
 
