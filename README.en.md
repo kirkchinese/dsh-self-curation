@@ -169,4 +169,4 @@ If it carried one of your long tasks to the end, a ⭐ helps others find it.
 
 More DSH plugins from the same author: [CiteCiter](https://github.com/kirkchinese/CiteCiter), select anything and ask until you understand what the agent did · [Recollect](https://github.com/kirkchinese/DSH-Recollect), long-term memory across conversations · [Harness Forge](https://github.com/kirkchinese/harness-forge), your Claude Code and Codex plugins in DSH · [Capability Catalog](https://github.com/kirkchinese/dsh-capability-catalog), hundreds of tools in a few KB of context
 
-MIT License.
+The code is under the MIT license. The banner and the film show the DeepSeek whale girl: the character 溟月 is by [上善无形](https://space.bilibili.com/4456176), her maid version by [ZipZipPipe](https://space.bilibili.com/4168597); the pictures here were redrawn from them with AI. The banner, the film poster and the film are used under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and are not covered by the MIT license.

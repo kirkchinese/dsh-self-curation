@@ -169,4 +169,4 @@ dsh plugin --profile web add @kirkchinese/dsh-self-curation
 
 同作者的 DSH 插件：[CiteCiter](https://github.com/kirkchinese/CiteCiter) 选中就能追问，弄懂 Agent 做了什么 · [Recollect](https://github.com/kirkchinese/DSH-Recollect) 跨对话的长期记忆 · [Harness Forge](https://github.com/kirkchinese/harness-forge) 把 Claude Code、Codex 的插件搬进 DSH · [能力目录](https://github.com/kirkchinese/dsh-capability-catalog) 几百个工具只占几 KB 上下文
 
-MIT License.
+代码用 MIT 许可。横幅和短片画的是鲸鱼娘：角色「溟月」的作者是[上善无形](https://space.bilibili.com/4456176)，女仆版的作者是 [ZipZipPipe](https://space.bilibili.com/4168597)，这里的图是用 AI 在此基础上重画的。横幅、短片封面和短片按 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans) 使用，不在 MIT 范围内。
